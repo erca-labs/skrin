@@ -16,7 +16,7 @@
     },
     "dependencies": {
         "@fontsource-variable/geist": "^5.3.1",
-        "@fontsource/ibm-plex-mono": "^6.0.0",
+        "@fontsource/ibm-plex-mono": "^6.0.1",
         "@inertiajs/react": "^3.8.0",
         "@inertiajs/vite": "^3.8.0",
         "@laravel/passkeys": "^0.4.2",
