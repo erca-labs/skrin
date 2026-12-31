@@ -24,25 +24,27 @@ env:
 
 jobs:
     image:
-        runs-on: ubuntu-latest
-        timeout-minutes: 25
+        runs-on: blacksmith-4vcpu-ubuntu-2404
+        timeout-minutes: 10
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
+              with:
+                  filter: blob:none
 
-            - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v3
+            - name: Set up Docker Builder
+              uses: useblacksmith/setup-docker-builder@v2
+              with:
+                  cache-key: Dockerfile
 
             - name: Build the image
-              uses: docker/build-push-action@v6
+              uses: useblacksmith/build-push-action@v2
               with:
                   context: .
                   file: Dockerfile
                   build-args: VERSION=${{ github.sha }}
                   tags: ${{ env.IMAGE }}:${{ github.sha }}
                   load: true
-                  cache-from: type=gha,scope=skrin-release
-                  cache-to: type=gha,mode=max,scope=skrin-release
 
             - name: Boot the image
               run: scripts/smoke-image.sh "$IMAGE:${{ github.sha }}"
@@ -68,26 +70,28 @@ jobs:
     site:
         # Release tags are for the app.
         if: github.ref_type == 'branch'
-        runs-on: ubuntu-latest
-        timeout-minutes: 20
+        runs-on: blacksmith-4vcpu-ubuntu-2404
+        timeout-minutes: 5
         env:
             IMAGE: ghcr.io/erca-labs/skrin-site
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
+              with:
+                  filter: blob:none
 
-            - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v3
+            - name: Set up Docker Builder
+              uses: useblacksmith/setup-docker-builder@v2
+              with:
+                  cache-key: site/Dockerfile
 
             - name: Build the image
-              uses: docker/build-push-action@v6
+              uses: useblacksmith/build-push-action@v2
               with:
                   context: .
                   file: site/Dockerfile
                   tags: ${{ env.IMAGE }}:${{ github.sha }}
                   load: true
-                  cache-from: type=gha,scope=skrin-site-release
-                  cache-to: type=gha,mode=max,scope=skrin-site-release
 
             - name: Boot the image
               run: scripts/smoke-site.sh "$IMAGE:${{ github.sha }}"
