@@ -33,8 +33,7 @@ permissions:
 jobs:
     build:
         # Needs Xcode 26 or later: the app only gets Liquid Glass when it is built with that SDK.
-        # PR checks run on free GitHub-hosted macos-26; main and release tags stay on Blacksmith.
-        runs-on: ${{ github.event_name == 'pull_request' && 'macos-26' || 'blacksmith-6vcpu-macos-26' }}
+        runs-on: blacksmith-6vcpu-macos-26
         timeout-minutes: 30
         env:
             RELEASE: ${{ github.ref_type == 'tag' }}
