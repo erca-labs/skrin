@@ -1,10 +1,12 @@
 # Skrin
 
-A calm, self-hosted personal and family file sync & backup app for Mac, browser,
-and phone.
+[![Skrin on a computer and phone, showing a Documents folder](docs/skrin.webp)](https://erca-labs.github.io/skrin/)
 
-Built with **Laravel for Go**, **Inertia**, **React**, **TypeScript**,
-**Tailwind CSS v4**, and **SQLite**.
+Calm, self-hosted personal and family file sync and backup for Mac, browser, and phone.
+
+[Website](https://erca-labs.github.io/skrin/) · [Docs](https://erca-labs.github.io/skrin/docs/introduction/) · [Download for Mac](https://github.com/erca-labs/skrin/releases/latest) · [Container image](https://github.com/erca-labs/skrin/pkgs/container/skrin) · [AGPL-3.0](LICENSE) · [![CI](https://github.com/erca-labs/skrin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/erca-labs/skrin/actions/workflows/ci.yml)
+
+Plain folders on disk are the source of truth, synced between your Mac, browser, and phone over direct LAN or Tailscale. Built with **Laravel for Go**, **Inertia**, **React**, **TypeScript**, **Tailwind CSS v4**, and **SQLite**.
 
 ## Development
 
@@ -28,6 +30,11 @@ starting Docker Compose so Docker does not create `./data` owned by `root`:
 mkdir -p data && sudo chown -R 10001:10001 data
 docker compose up -d
 ```
+
+Prebuilt images are published to `ghcr.io/erca-labs/skrin:latest` (and signed
+Mac app releases to [GitHub Releases](https://github.com/erca-labs/skrin/releases/latest)).
+See the [Docker Compose guide](https://erca-labs.github.io/skrin/docs/setup/docker/)
+for a ready-to-use `compose.yaml`.
 
 `compose.yaml` exposes port `8080` for the web UI and `22000/tcp` + `22000/udp`
 for direct LAN or Tailscale Syncthing transfers.
@@ -123,8 +130,9 @@ volume so `app.key`, `skrin.sqlite`, and `.skrin-syncthing/` stay on local disk.
 files with the page's HTML already in `index.html`, so any static web server can
 serve it.
 
-Every merge pushes it as the image `skrin-site`. Windows sync and a public
-server image don't exist yet, so it asks search engines to leave it out.
+Every merge publishes `ghcr.io/erca-labs/skrin-site` and deploys GitHub Pages
+when `site/` changes. Windows sync does not exist yet, so the page asks search
+engines to leave it out.
 
 ## Checks
 

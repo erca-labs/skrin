@@ -1,5 +1,6 @@
 import './site.css';
 
+import { docHref } from './docs/path';
 import { Anywhere } from './Anywhere';
 import { Files } from './Files';
 import { Install } from './Install';
@@ -67,7 +68,7 @@ export function Page() {
                     </span>
                     <nav className="top-nav" aria-label="Primary">
                         <a href="#how">How it works</a>
-                        <a href="/docs/introduction/">Docs</a>
+                        <a href={docHref('introduction')}>Docs</a>
                     </nav>
                 </header>
                 <div className="intro">
@@ -146,7 +147,7 @@ export function Page() {
                     skrin
                 </span>
                 <p>
-                    Free and open source, AGPL-3.0 · <a href="/docs/introduction/">Documentation</a>
+                    Free and open source, AGPL-3.0 · <a href={docHref('introduction')}>Documentation</a>
                 </p>
             </footer>
         </>
