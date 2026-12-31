@@ -18,7 +18,7 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X app/internal/version.Current=$VERSION" -o /app . \
     && sh scripts/build-agent.sh "$VERSION"
 
-FROM alpine:3.23
+FROM alpine:3.25
 # libavif-apps gives avifdec, which makes thumbnails of AVIF photos.
 RUN apk add --no-cache ca-certificates tzdata syncthing libavif-apps \
     && addgroup -S -g 10001 app \
