@@ -8,7 +8,7 @@ COPY vite.config.ts tsconfig.json components.json ./
 COPY resources ./resources
 RUN npm run build
 
-FROM golang:1.27.4-alpine AS backend
+FROM golang:1.27.5-alpine AS backend
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod go mod download
