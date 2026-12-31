@@ -62,7 +62,7 @@ jobs:
               env:
                   # The SHA-1 of the "Skrin Mac Release" certificate. Never change it: macOS would
                   # ask everyone for folder access again.
-                  SKRIN_SIGN_IDENTITY: 9432F89C9AF891A5EC44F13B5FD6908243FE42FE
+                  SKRIN_SIGN_IDENTITY: 9CD948552983C7941EFDFCAB2B6B455BDE26D393
               run: SKRIN_FEED_URL="$SKRIN_MAC_RELEASES/appcast.xml" scripts/build-macos-app.sh "${GITHUB_REF_NAME#v}"
 
             - name: Build
