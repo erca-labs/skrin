@@ -1,6 +1,14 @@
 name: Mac app
 
 on:
+    pull_request:
+        paths:
+            - 'macos/**'
+            - 'cmd/agent/**'
+            - 'go.mod'
+            - 'go.sum'
+            - 'scripts/build-macos-app.sh'
+            - '.github/workflows/mac.yml'
     push:
         branches:
             - main
@@ -16,7 +24,7 @@ on:
 
 concurrency:
     group: mac-${{ github.ref }}
-    cancel-in-progress: ${{ github.ref_type == 'branch' }}
+    cancel-in-progress: ${{ github.ref_type == 'branch' || github.event_name == 'pull_request' }}
 
 # Writing is for publishing a release.
 permissions:
@@ -34,6 +42,8 @@ jobs:
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
+              with:
+                  filter: blob:none
 
             - name: Install Go
               uses: actions/setup-go@v5
