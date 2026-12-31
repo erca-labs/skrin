@@ -71,7 +71,7 @@ jobs:
               run: sh scripts/build-agent.sh ci
 
             - name: Build the production image
-              uses: docker/build-push-action@v6
+              uses: docker/build-push-action@v7
               with:
                   context: .
                   file: Dockerfile
@@ -85,7 +85,7 @@ jobs:
               run: scripts/smoke-image.sh skrin:ci
 
             - name: Build the landing page's image
-              uses: docker/build-push-action@v6
+              uses: docker/build-push-action@v7
               with:
                   context: .
                   file: site/Dockerfile
