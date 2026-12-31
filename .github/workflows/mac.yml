@@ -3,7 +3,7 @@ name: Mac app
 on:
     push:
         branches:
-            - '**'
+            - main
         tags:
             - 'v*'
         paths:
