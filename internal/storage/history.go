@@ -1,0 +1,379 @@
+package storage
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"syscall"
+	"time"
+)
+
+const (
+	versionsDirName = ".stversions"
+	conflictMarker  = ".sync-conflict-"
+
+	ConflictKeepOriginal = "keep_original"
+	ConflictKeepConflict = "keep_conflict"
+	ConflictKeepBoth     = "keep_both"
+)
+
+// VersionEntry represents one recoverable previous copy in Syncthing's .stversions directory.
+type VersionEntry struct {
+	VersionPath  string    `json:"version_path"`  // relative to .stversions/
+	OriginalPath string    `json:"original_path"` // relative to folderRoot
+	Name         string    `json:"name"`
+	Size         int64     `json:"size"`
+	ModifiedAt   time.Time `json:"modified_at"` // when the copy was last changed, before it was replaced
+	SavedAt      time.Time `json:"saved_at"`
+}
+
+// ConflictEntry represents an unresolved Syncthing conflict copy paired with its original path.
+type ConflictEntry struct {
+	ConflictPath     string    `json:"conflict_path"`
+	OriginalPath     string    `json:"original_path"`
+	Name             string    `json:"name"`
+	ConflictSize     int64     `json:"conflict_size"`
+	OriginalSize     int64     `json:"original_size"`
+	OriginalExists   bool      `json:"original_exists"`
+	ConflictModified time.Time `json:"conflict_modified"`
+	OriginalModified time.Time `json:"original_modified"`
+	CreatedLabel     string    `json:"created_label"`
+}
+
+var (
+	stVersionRe  = regexp.MustCompile(`^(.*)~(\d{8})-(\d{6})(\.[^.]+)?$`)
+	stConflictRe = regexp.MustCompile(`^(.+)\.sync-conflict-(\d{8})-(\d{6})-[A-Za-z0-9]+(\.[^.]+)?$`)
+)
+
+// ListVersions scans <folderRoot>/.stversions/ for previous file copies, newest first.
+func ListVersions(folderRoot string) ([]VersionEntry, error) {
+	versionsRoot := filepath.Join(folderRoot, versionsDirName)
+	info, err := os.Stat(versionsRoot)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return []VersionEntry{}, nil
+		}
+
+		return nil, err
+	}
+	if !info.IsDir() {
+		return []VersionEntry{}, nil
+	}
+
+	items := make([]VersionEntry, 0)
+	err = filepath.WalkDir(versionsRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(versionsRoot, fullPath)
+		if err != nil {
+			return nil
+		}
+		if entry, ok := versionEntry(filepath.ToSlash(rel), d); ok {
+			items = append(items, entry)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sortVersions(items)
+
+	return items, nil
+}
+
+// FileVersions lists the previous copies of one file, newest first. It reads only the directory they are in.
+func (b *Box) FileVersions(folderRoot, relPath string) ([]VersionEntry, error) {
+	rel := CleanRel(relPath)
+	if rel == "" || HasHiddenPart(rel) {
+		return nil, ErrInvalidPath
+	}
+	dir := path.Dir(rel)
+	full, err := b.Resolve(filepath.Join(folderRoot, versionsDirName), dir)
+	if err != nil {
+		return nil, err
+	}
+	files, err := os.ReadDir(full)
+	if err != nil {
+		if os.IsNotExist(err) || errors.Is(err, syscall.ENOTDIR) {
+			return []VersionEntry{}, nil
+		}
+
+		return nil, err
+	}
+
+	items := make([]VersionEntry, 0)
+	for _, d := range files {
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if entry, ok := versionEntry(path.Join(dir, d.Name()), d); ok && entry.OriginalPath == rel {
+			items = append(items, entry)
+		}
+	}
+	sortVersions(items)
+
+	return items, nil
+}
+
+// versionEntry describes a copy in .stversions by its path there. It is false for hidden files and ones that are gone.
+func versionEntry(rel string, d fs.DirEntry) (VersionEntry, bool) {
+	info, err := d.Info()
+	if err != nil {
+		return VersionEntry{}, false
+	}
+	modified := info.ModTime().UTC()
+	original, savedAt := parseVersionName(rel, modified)
+	if HasHiddenPart(original) {
+		return VersionEntry{}, false
+	}
+
+	return VersionEntry{
+		VersionPath:  rel,
+		OriginalPath: original,
+		Name:         path.Base(original),
+		Size:         info.Size(),
+		ModifiedAt:   modified,
+		SavedAt:      savedAt,
+	}, true
+}
+
+func sortVersions(items []VersionEntry) {
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].SavedAt.After(items[j].SavedAt)
+	})
+}
+
+// RestoreVersion copies a version back to its original path without overwriting an existing file.
+func (b *Box) RestoreVersion(folderRoot, versionRel string) (string, error) {
+	versionsRoot := filepath.Join(folderRoot, versionsDirName)
+	src, err := b.Resolve(versionsRoot, versionRel)
+	if err != nil {
+		return "", err
+	}
+	data, err := os.ReadFile(src)
+	if err != nil {
+		return "", err
+	}
+
+	origRel, _ := parseVersionName(CleanRel(versionRel), time.Now().UTC())
+	if HasHiddenPart(origRel) {
+		return "", ErrInvalidPath
+	}
+	dstRel := origRel
+	dst, err := b.Resolve(folderRoot, dstRel)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+		return "", err
+	}
+	if _, err := os.Lstat(dst); err == nil {
+		dstRel = nextAvailableName(folderRoot, dstRel)
+		dst, err = b.Resolve(folderRoot, dstRel)
+		if err != nil {
+			return "", err
+		}
+	}
+
+	if err := os.WriteFile(dst, data, 0o640); err != nil {
+		return "", err
+	}
+	b.InvalidateSize(dst)
+
+	return dstRel, nil
+}
+
+// ListConflicts scans folderRoot (excluding .stversions and .stfolder) for Syncthing conflict copies.
+func ListConflicts(folderRoot string) ([]ConflictEntry, error) {
+	if _, err := os.Stat(folderRoot); err != nil {
+		if os.IsNotExist(err) {
+			return []ConflictEntry{}, nil
+		}
+
+		return nil, err
+	}
+
+	items := make([]ConflictEntry, 0)
+	err := filepath.WalkDir(folderRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if d.Name() == versionsDirName || d.Name() == ".stfolder" || d.Name() == trashDirName {
+				return filepath.SkipDir
+			}
+
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 || !strings.Contains(d.Name(), conflictMarker) {
+			return nil
+		}
+
+		rel, err := filepath.Rel(folderRoot, fullPath)
+		if err != nil {
+			return nil
+		}
+		relSlash := filepath.ToSlash(rel)
+		origRel, label := parseConflictName(relSlash)
+		if HasHiddenPart(origRel) {
+			return nil
+		}
+
+		cfi, err := d.Info()
+		if err != nil {
+			return nil
+		}
+
+		entry := ConflictEntry{
+			ConflictPath:     relSlash,
+			OriginalPath:     origRel,
+			Name:             path.Base(origRel),
+			ConflictSize:     cfi.Size(),
+			ConflictModified: cfi.ModTime().UTC(),
+			CreatedLabel:     label,
+		}
+
+		if ofi, err := os.Stat(filepath.Join(folderRoot, filepath.FromSlash(origRel))); err == nil {
+			entry.OriginalExists = true
+			entry.OriginalSize = ofi.Size()
+			entry.OriginalModified = ofi.ModTime().UTC()
+		}
+
+		items = append(items, entry)
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	sort.Slice(items, func(i, j int) bool {
+		return items[i].ConflictModified.After(items[j].ConflictModified)
+	})
+
+	return items, nil
+}
+
+// ResolveConflict handles a conflict copy safely by moving discarded copies to Trash instead of hard-deleting.
+func (b *Box) ResolveConflict(folderRoot, conflictRel, choice string) (trashedKey, trashedOrigPath, trashedName string, trashedSize int64, err error) {
+	cleaned := CleanRel(conflictRel)
+	if !strings.Contains(path.Base(cleaned), conflictMarker) {
+		return "", "", "", 0, ErrInvalidPath
+	}
+
+	conflictAbs, err := b.Resolve(folderRoot, cleaned)
+	if err != nil {
+		return "", "", "", 0, err
+	}
+	if _, err := os.Lstat(conflictAbs); err != nil {
+		return "", "", "", 0, err
+	}
+
+	origRel, label := parseConflictName(cleaned)
+	if HasHiddenPart(origRel) {
+		return "", "", "", 0, ErrInvalidPath
+	}
+	origAbs, err := b.Resolve(folderRoot, origRel)
+	if err != nil {
+		return "", "", "", 0, err
+	}
+
+	switch choice {
+	case ConflictKeepOriginal:
+		key, name, _, size, err := b.MoveToTrash(folderRoot, cleaned)
+
+		return key, cleaned, name, size, err
+
+	case ConflictKeepConflict:
+		var key, name string
+		var size int64
+		if _, statErr := os.Lstat(origAbs); statErr == nil {
+			key, name, _, size, err = b.MoveToTrash(folderRoot, origRel)
+			if err != nil {
+				return "", "", "", 0, err
+			}
+		}
+		if err := os.Rename(conflictAbs, origAbs); err != nil {
+			return "", "", "", 0, err
+		}
+		b.InvalidateSize(conflictAbs, origAbs)
+
+		return key, origRel, name, size, nil
+
+	case ConflictKeepBoth:
+		ext := path.Ext(origRel)
+		stem := strings.TrimSuffix(origRel, ext)
+		nice := stem + " (conflict copy " + label + ")" + ext
+		dst, err := b.Resolve(folderRoot, nice)
+		if err != nil {
+			return "", "", "", 0, err
+		}
+		if _, err := os.Lstat(dst); err == nil {
+			nice = nextAvailableName(folderRoot, nice)
+			dst, err = b.Resolve(folderRoot, nice)
+			if err != nil {
+				return "", "", "", 0, err
+			}
+		}
+		if err := os.Rename(conflictAbs, dst); err != nil {
+			return "", "", "", 0, err
+		}
+		b.InvalidateSize(conflictAbs, dst)
+
+		return "", "", "", 0, nil
+
+	default:
+		return "", "", "", 0, errors.New("invalid conflict resolution choice")
+	}
+}
+
+func parseVersionName(rel string, fallback time.Time) (string, time.Time) {
+	dir := path.Dir(rel)
+	base := path.Base(rel)
+	match := stVersionRe.FindStringSubmatch(base)
+	if match == nil {
+		return rel, fallback
+	}
+
+	origBase := match[1] + match[4]
+	origRel := origBase
+	if dir != "." {
+		origRel = dir + "/" + origBase
+	}
+	ts, err := time.Parse("20060102-150405", match[2]+"-"+match[3])
+	if err != nil {
+		ts = fallback
+	}
+
+	return origRel, ts.UTC()
+}
+
+func parseConflictName(rel string) (string, string) {
+	dir := path.Dir(rel)
+	base := path.Base(rel)
+	match := stConflictRe.FindStringSubmatch(base)
+	if match == nil {
+		return rel, "earlier"
+	}
+
+	origBase := match[1] + match[4]
+	origRel := origBase
+	if dir != "." {
+		origRel = dir + "/" + origBase
+	}
+	ts, err := time.Parse("20060102-150405", match[2]+"-"+match[3])
+	label := match[2]
+	if err == nil {
+		label = ts.Format("2 Jan")
+	}
+
+	return origRel, label
+}

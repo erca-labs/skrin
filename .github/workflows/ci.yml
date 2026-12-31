@@ -1,0 +1,98 @@
+name: CI
+
+on:
+    pull_request:
+    push:
+        branches:
+            - main
+
+# A new commit on a pull request cancels that branch's run. Runs on main get a group per
+# commit, so every merge keeps its own full run.
+concurrency:
+    group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+    cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+    contents: read
+
+jobs:
+    check:
+        runs-on: ubuntu-latest
+        timeout-minutes: 20
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+
+            - name: Install Go
+              uses: actions/setup-go@v5
+              with:
+                  go-version-file: go.mod
+
+            - name: Install Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+                  cache: npm
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v3
+
+            - name: Install npm packages
+              run: npm ci
+
+            - name: Create .env with an app key
+              run: |
+                  cp .env.example .env
+                  sed -i "s|^APP_KEY=.*|APP_KEY=base64:$(head -c 32 /dev/urandom | base64)|" .env
+
+            - name: Check Go formatting
+              run: scripts/check-gofmt.sh
+
+            - name: Vet Go
+              run: go vet ./...
+
+            # vp check runs with typeAware and typeCheck enabled (vite.config.ts).
+            - name: Lint, format-check, and typecheck frontend
+              run: npm run check
+
+            - name: Run frontend tests
+              run: npm test
+
+            - name: Build frontend
+              run: npm run build
+
+            - name: Run Go tests
+              run: go test -timeout 5m ./...
+
+            - name: Build Go binary
+              run: go build -o /tmp/skrin .
+
+            - name: Build agent binaries
+              run: sh scripts/build-agent.sh ci
+
+            - name: Build the production image
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: Dockerfile
+                  build-args: VERSION=ci
+                  tags: skrin:ci
+                  load: true
+                  cache-from: type=gha,scope=skrin-ci
+                  cache-to: type=gha,mode=max,scope=skrin-ci
+
+            - name: Boot the production image
+              run: scripts/smoke-image.sh skrin:ci
+
+            - name: Build the landing page's image
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: site/Dockerfile
+                  tags: skrin-site:ci
+                  load: true
+                  cache-from: type=gha,scope=skrin-site-ci
+                  cache-to: type=gha,mode=max,scope=skrin-site-ci
+
+            - name: Boot the landing page's image
+              run: scripts/smoke-site.sh skrin-site:ci

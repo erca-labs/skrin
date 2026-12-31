@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <meta name="csrf-token" content="{{csrfToken}}">
+        <meta name="color-scheme" content="light dark">
+        <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+        <meta name="theme-color" content="#141619" media="(prefers-color-scheme: dark)">
+        <meta name="mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-title" content="Skrin">
+        <title>Skrin</title>
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+        <link rel="apple-touch-icon" href="/apple-touch-icon.png">
+        <link rel="manifest" href="/site.webmanifest">
+        {{template "partials.splash"}}
+        <style>
+            /* Continues the installed app's launch image until the first page has rendered. */
+            #splash {
+                display: none;
+            }
+
+            @media (display-mode: standalone) {
+                #splash {
+                    position: fixed;
+                    inset: 0;
+                    display: grid;
+                    place-items: center;
+                    background: light-dark(#ffffff, #141619);
+                }
+
+                #app:not(:empty) ~ #splash {
+                    display: none;
+                }
+            }
+        </style>
+        {{viteReactRefresh}}
+        {{vite "resources/js/app.tsx" (print "resources/js/pages/" .Component ".tsx")}}
+        {{.Head}}
+    </head>
+    <body class="antialiased">
+        {{.Body}}
+        <div id="splash" aria-hidden="true">
+            <svg width="80" height="80" viewBox="0 0 24 24">
+                <linearGradient id="splash-mark" x1="0" y1="0" x2="0" y2="1">
+                    <stop stop-color="#6fb2ff" />
+                    <stop offset="1" stop-color="#1c62d6" />
+                </linearGradient>
+                <path fill="url(#splash-mark)" d="M3.57 8.40A5 5 0 0 1 8.5 4.25h7A5 5 0 0 1 20.5 9.25v.96Q12 15.98 3.57 8.40ZM3.5 10.79Q12 17.47 20.5 12.39v2.36A5 5 0 0 1 15.5 19.75h-7a5 5 0 0 1-5-5Z" />
+            </svg>
+        </div>
+    </body>
+</html>

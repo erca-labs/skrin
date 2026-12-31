@@ -1,0 +1,14 @@
+services:
+    skrin:
+        build: .
+        image: skrin:local
+        restart: unless-stopped
+        ports:
+            - '8080:8080'
+            - '22000:22000/tcp'
+            - '22000:22000/udp'
+        volumes:
+            - ./data:/data
+        environment:
+            APP_URL: http://localhost:8080
+            SKRIN_PUBLIC_SHARES: 'false'

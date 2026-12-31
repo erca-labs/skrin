@@ -1,0 +1,98 @@
+package bootstrap
+
+import (
+	"context"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/auth"
+	"go.laravel.com/config"
+	"go.laravel.com/db"
+	"go.laravel.com/db/sqlite"
+	"go.laravel.com/inertia"
+	"go.laravel.com/middleware"
+	"go.laravel.com/web"
+
+	passkeys "github.com/WendellAdriel/laravel-go-passkeys"
+
+	"app/accounts"
+	"app/commands"
+	"app/database/migrations"
+	"app/database/schema"
+	"app/models"
+	"app/resources"
+	"app/routes"
+	"app/services"
+)
+
+func Options() laravel.Options {
+	// AuthorizeLogin below turns away blocked accounts only, so its refusal
+	// can say so.
+	passkeys.ErrLoginDenied.Message = accounts.BlockedMessage
+
+	return laravel.Options{
+		Routes: laravel.Routes{
+			Web:    routes.Web,
+			API:    routes.API,
+			Bare:   routes.Bare,
+			Health: "/up",
+		},
+		Packages: []laravel.Package{
+			passkeys.New(func(cfg *passkeys.Config[models.User]) {
+				cfg.Redirect = "/"
+				// The passkey has verified, so the person may learn why.
+				cfg.AuthorizeLogin = func(_ *web.Request, user *models.User, _ *passkeys.Passkey) bool {
+					return !user.IsBlocked()
+				}
+			}),
+		},
+		// Leaves out blocked accounts for sessions and remember cookies.
+		Users: []laravel.UserProvider{laravel.Users[models.User](models.Users{})},
+		Middleware: func(m *laravel.Middleware, cfg *config.Config) {
+			// A self-hosted box answers at whatever address its owner reaches it by.
+			m.Remove(middleware.TrustHosts{})
+			m.Proxies = config.ReadEnv(cfg.App.BasePath).List("TRUSTED_PROXIES")
+			readOnlyInBackground(m.Web)
+			// The framework logs requests itself while APP_ENV is local.
+			if cfg.App.Env != config.Local {
+				m.Global.Prepend(web.MiddlewareFunc(logRequest))
+			}
+			m.Web.Append(auth.Session[models.User]{})
+			m.Web.Append(inertia.Middleware{Share: share, ErrorPage: "Error"})
+		},
+		Errors:     web.Errors{DontFlash: []string{"password", "webhook_url"}},
+		Views:      resources.Views,
+		Drivers:    []db.Driver{sqlite.Driver},
+		Migrations: migrations.All,
+		Schema:     schema.Dumps,
+		Commands:   commands.All,
+		Services:   laravel.BuildServices(services.New),
+	}
+}
+
+type sidebarFolder struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Kind string `json:"kind"`
+}
+
+// share gives every page the folders for the sidebar. They're read after the handler, so a change it made shows.
+func share(r *web.Request) (inertia.Props, error) {
+	return inertia.Props{
+		"sidebarFolders": inertia.Lazy(func(ctx context.Context) ([]sidebarFolder, error) {
+			current := models.CurrentUser(r)
+			if current == nil {
+				return nil, nil
+			}
+			accessible, err := accounts.ListAccessibleFolders(ctx, current)
+			if err != nil {
+				return nil, err
+			}
+			folders := make([]sidebarFolder, 0, len(accessible))
+			for _, a := range accessible {
+				folders = append(folders, sidebarFolder{ID: a.Folder.ID, Name: a.Folder.Name, Kind: a.Folder.Kind})
+			}
+
+			return folders, nil
+		}),
+	}, nil
+}

@@ -1,0 +1,146 @@
+package services
+
+import (
+	"context"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+
+	laravel "go.laravel.com"
+	"go.laravel.com/config"
+
+	"app/internal/engine"
+	"app/internal/oidc"
+	"app/internal/storage"
+	"app/internal/uploads"
+)
+
+type syncReconcileState struct {
+	mu            sync.Mutex
+	dirtyGen      atomic.Uint64
+	reconciledGen atomic.Uint64
+}
+
+// Services holds application-wide dependencies shared across requests.
+type Services struct {
+	Box          *storage.Box
+	Uploads      *uploads.Store
+	Engine       *engine.Syncthing
+	OIDC         *oidc.Client
+	PublicShares bool
+	AppURL       string
+	// SyncConfigured is true when this server runs or talks to Syncthing.
+	SyncConfigured bool
+	// DatabaseBackups is true when Skrin makes a backup of its database every day.
+	DatabaseBackups bool
+	// MacReleases is the address that publishes the Mac app, or empty.
+	MacReleases string
+
+	sync *syncReconcileState
+}
+
+func New(env *config.Env, _ *laravel.App) Services {
+	dir := env.String("SKRIN_DATA_DIR", "data")
+	stateDir := env.String("SKRIN_STATE_DIR", "")
+	box, err := storage.NewWithState(dir, stateDir)
+	if err != nil {
+		panic(err)
+	}
+
+	st := engine.NewSyncthing(engine.SyncthingConfig{
+		BaseURL:   env.String("SKRIN_SYNCTHING_URL", "http://127.0.0.1:8384"),
+		APIKey:    env.String("SKRIN_SYNCTHING_API_KEY", ""),
+		Binary:    env.String("SKRIN_SYNCTHING_BIN", ""),
+		HomeDir:   filepath.Join(box.StateRoot(), ".skrin-syncthing"),
+		Addresses: env.String("SKRIN_SYNCTHING_ADDRESSES", ""),
+		Options: engine.NetworkOptions{
+			GlobalDiscovery: env.Bool("SKRIN_SYNCTHING_GLOBAL_DISCOVERY", false),
+			Relays:          env.Bool("SKRIN_SYNCTHING_RELAYS", false),
+			NAT:             env.Bool("SKRIN_SYNCTHING_NAT", false),
+		},
+	})
+
+	var scopes []string
+	for _, s := range strings.FieldsFunc(env.String("OIDC_SCOPES", ""), func(r rune) bool {
+		return r == ' ' || r == ','
+	}) {
+		if s != "" {
+			scopes = append(scopes, s)
+		}
+	}
+
+	oidcClient := oidc.New(oidc.Config{
+		ProviderName: env.String("OIDC_PROVIDER_NAME", "Single sign-on"),
+		IssuerURL:    env.String("OIDC_ISSUER_URL", ""),
+		ClientID:     env.String("OIDC_CLIENT_ID", ""),
+		ClientSecret: env.String("OIDC_CLIENT_SECRET", ""),
+		RedirectURI:  env.String("OIDC_REDIRECT_URI", ""),
+		AuthorizeURL: env.String("OIDC_AUTHORIZE_URL", ""),
+		TokenURL:     env.String("OIDC_TOKEN_URL", ""),
+		UserInfoURL:  env.String("OIDC_USERINFO_URL", ""),
+		Scopes:       scopes,
+		AllowSignup:  env.Bool("OIDC_ALLOW_SIGNUP", true),
+	})
+
+	uploadStore := uploads.NewStore(box)
+	if raw := env.String("SKRIN_MAX_UPLOAD_SIZE", ""); raw != "" {
+		uploadStore.SetMaxUploadSize(uploads.ParseMaxUploadSize(raw))
+	}
+	if raw := env.String("SKRIN_MIN_FREE_SPACE", ""); raw != "" {
+		uploadStore.SetMinFreeSpace(uploads.ParseMinFreeSpace(raw))
+	}
+
+	return Services{
+		Box:             box,
+		Uploads:         uploadStore,
+		Engine:          st,
+		OIDC:            oidcClient,
+		PublicShares:    env.Bool("SKRIN_PUBLIC_SHARES", false),
+		AppURL:          env.String("APP_URL", ""),
+		SyncConfigured:  env.String("SKRIN_SYNCTHING_BIN", "") != "" || env.String("SKRIN_SYNCTHING_API_KEY", "") != "",
+		DatabaseBackups: env.Bool("SKRIN_DATABASE_BACKUPS", true),
+		MacReleases:     strings.TrimRight(env.String("SKRIN_MAC_RELEASES", ""), "/"),
+		sync:            &syncReconcileState{},
+	}
+}
+
+func From(ctx context.Context) *Services {
+	return laravel.ServicesOf[*Services](ctx)
+}
+
+// MarkSyncDirty records that a sync-engine mutation was skipped or failed and must be reconciled once Syncthing is up.
+func (s *Services) MarkSyncDirty() {
+	if s == nil || s.sync == nil {
+		return
+	}
+	s.sync.dirtyGen.Add(1)
+}
+
+// SyncDirty reports whether a missed sync-engine change is waiting for reconciliation.
+func (s *Services) SyncDirty() bool {
+	if s == nil || s.sync == nil {
+		return false
+	}
+	return s.sync.reconciledGen.Load() < s.sync.dirtyGen.Load()
+}
+
+// ReconcileIfDirty runs fn under a mutex when MarkSyncDirty has been called since the last successful reconcile.
+func (s *Services) ReconcileIfDirty(ctx context.Context, fn func(context.Context) error) error {
+	if s == nil || s.sync == nil || !s.SyncDirty() {
+		return nil
+	}
+	s.sync.mu.Lock()
+	defer s.sync.mu.Unlock()
+
+	gen := s.sync.dirtyGen.Load()
+	if s.sync.reconciledGen.Load() >= gen {
+		return nil
+	}
+	if err := fn(ctx); err != nil {
+		return err
+	}
+	s.sync.reconciledGen.Store(gen)
+
+	return nil
+}

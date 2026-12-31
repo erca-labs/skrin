@@ -1,0 +1,32 @@
+# Serves site/dist. TLS and the public name are the proxy's job.
+{
+	admin off
+	auto_https off
+}
+
+:8080 {
+	root * /srv
+	encode zstd gzip
+
+	# The page promises things Skrin can't do yet, so search engines are asked to leave it out.
+	header {
+		X-Robots-Tag noindex
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		-Server
+	}
+
+	# These names change with their content.
+	@hashed path /assets/*
+	header @hashed Cache-Control "public, max-age=31536000, immutable"
+	@page path / /index.html /docs /docs/*
+	header @page Cache-Control no-cache
+
+	redir /docs /docs/introduction/ 308
+	redir /docs/ /docs/introduction/ 308
+
+	# Anything missing is a 404, never the page: people pipe /install.sh into a shell.
+	handle {
+		file_server
+	}
+}

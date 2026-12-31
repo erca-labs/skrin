@@ -1,0 +1,711 @@
+import AppKit
+import Foundation
+import ServiceManagement
+import UniformTypeIdentifiers
+
+struct AgentFolder: Codable, Identifiable, Equatable {
+    let id: Int64
+    let name: String
+    let kind: String
+    let role: String
+    let folderID: String
+    let path: String
+    let canDelete: Bool?
+    let state: String?
+    let progress: Int?
+    let needBytes: Int64?
+    let needFiles: Int64?
+    let syncErrors: Int64?
+
+    var isSynced: Bool {
+        !path.isEmpty
+    }
+
+    var isShared: Bool {
+        kind == "shared"
+    }
+
+    var isActivelySyncing: Bool {
+        state == "scanning" || state == "syncing"
+    }
+
+    var hasError: Bool {
+        state == "error" || (syncErrors ?? 0) > 0
+    }
+
+    var isPaused: Bool {
+        state == "paused"
+    }
+
+    var shortPath: String {
+        SkrinFormat.shortPath(path)
+    }
+
+    var syncState: SkrinSyncState {
+        guard isSynced else { return .offline }
+        if hasError { return .error }
+        switch state {
+        case "paused":
+            return .paused
+        case "scanning":
+            return .scanning
+        case "syncing":
+            return .syncing
+        case "idle":
+            return .synced
+        default:
+            return .synced
+        }
+    }
+
+    var syncLabel: String {
+        guard isSynced else { return "Not synced" }
+        if let errors = syncErrors, errors > 0 {
+            return errors == 1 ? "1 file needs attention" : "\(errors) files need attention"
+        }
+        switch state {
+        case "paused":
+            return "Paused"
+        case "scanning":
+            return "Checking…"
+        case "syncing":
+            let pct = max(0, min(100, progress ?? 0))
+            return "Syncing \(pct)%"
+        case "error":
+            return "Needs attention"
+        case "idle":
+            return "Synced"
+        default:
+            return role.capitalized
+        }
+    }
+
+    var syncDetailLabel: String? {
+        guard state == "syncing" else { return nil }
+        var parts: [String] = []
+        if let files = needFiles, files > 0 {
+            parts.append(files == 1 ? "1 file" : "\(files) files")
+        }
+        if let bytes = needBytes, bytes > 0 {
+            parts.append(SkrinFormat.bytes(bytes))
+        }
+        return parts.isEmpty ? nil : "\(parts.joined(separator: " · ")) left"
+    }
+
+    /// What the folder is busy with or what's wrong with it. Nil while it's fine.
+    var activityLabel: String? {
+        guard isSynced else { return nil }
+        if hasError {
+            return syncLabel
+        }
+        return isActivelySyncing ? syncDetailLabel ?? syncLabel : nil
+    }
+
+    /// The folder's own icon, as Finder shows it.
+    var icon: NSImage {
+        isSynced && FileManager.default.fileExists(atPath: path)
+            ? NSWorkspace.shared.icon(forFile: path)
+            : NSWorkspace.shared.icon(for: .folder)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, name, kind, role, path, state, progress
+        case folderID = "folder_id"
+        case canDelete = "can_delete"
+        case needBytes = "need_bytes"
+        case needFiles = "need_files"
+        case syncErrors = "sync_errors"
+    }
+}
+
+struct FolderInspection: Codable, Equatable {
+    let path: String
+    let exists: Bool
+    let nonEmpty: Bool
+    let itemCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case path, exists
+        case nonEmpty = "non_empty"
+        case itemCount = "item_count"
+    }
+}
+
+struct AgentStatus: Codable, Equatable {
+    let serverURL: String
+    let deviceName: String
+    let syncDir: String
+    let connected: Bool
+    let paused: Bool
+    let lastSyncedAt: String
+    let folders: [AgentFolder]?
+    let lastError: String
+
+    var serverHost: String {
+        SkrinFormat.serverHost(from: serverURL)
+    }
+
+    var relativeLastSynced: String? {
+        SkrinFormat.relativeTime(from: lastSyncedAt)
+    }
+
+    var hasAnyError: Bool {
+        if !lastError.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return true
+        }
+        return (folders ?? []).contains(where: { $0.isSynced && $0.hasError })
+    }
+
+    var activeSyncProgress: Int? {
+        let syncing = (folders ?? []).filter { $0.isSynced && $0.state == "syncing" }
+        guard !syncing.isEmpty else { return nil }
+        let sum = syncing.reduce(0) { $0 + max(0, min(100, $1.progress ?? 0)) }
+        return sum / syncing.count
+    }
+
+    var overallSyncState: SkrinSyncState {
+        if paused {
+            return .paused
+        }
+        if hasAnyError {
+            return .error
+        }
+        if let folders {
+            if folders.contains(where: { $0.isSynced && $0.state == "syncing" }) {
+                return .syncing
+            }
+            if folders.contains(where: { $0.isSynced && $0.state == "scanning" }) {
+                return .scanning
+            }
+        }
+        return connected ? .synced : .offline
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case connected, paused, folders
+        case serverURL = "server_url"
+        case deviceName = "device_name"
+        case syncDir = "sync_dir"
+        case lastSyncedAt = "last_synced_at"
+        case lastError = "last_error"
+    }
+}
+
+@MainActor
+final class AgentController: ObservableObject {
+    static let shared = AgentController()
+
+    @Published var status: AgentStatus?
+    @Published var isPaired: Bool = false
+    @Published var isBusy: Bool = false
+    /// What pause is being changed to, so the switch doesn't flick back while the agent answers.
+    @Published var pendingPause: Bool?
+    @Published var errorMessage: String?
+    @Published var dismissedAgentError: String?
+    @Published var showPairing: Bool = false
+    @Published var pairServer: String = ""
+    @Published var pairCode: String = ""
+    @Published var launchAtLogin: Bool = false
+
+    private let apiBase = URL(string: "http://127.0.0.1:47190")!
+    private var agentProcess: Process?
+    private var eventTask: Task<Void, Never>?
+    private lazy var eventSession: URLSession = {
+        let cfg = URLSessionConfiguration.default
+        cfg.timeoutIntervalForRequest = 120
+        cfg.timeoutIntervalForResource = 0
+        return URLSession(configuration: cfg)
+    }()
+
+    init() {
+        isPaired = FileManager.default.fileExists(atPath: Self.configURL.path)
+        showPairing = !isPaired
+        launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        startEventStream()
+        Task {
+            await bootstrap()
+        }
+    }
+
+    static var configURL: URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        return base.appendingPathComponent("skrin/agent.json")
+    }
+
+    var activeErrorMessage: String? {
+        if let local = errorMessage, !local.isEmpty {
+            return local
+        }
+        if let agentError = status?.lastError.trimmingCharacters(in: .whitespacesAndNewlines),
+           !agentError.isEmpty,
+           agentError != dismissedAgentError
+        {
+            return agentError
+        }
+        return nil
+    }
+
+    func dismissError() {
+        if errorMessage != nil {
+            errorMessage = nil
+        } else if let agentError = status?.lastError.trimmingCharacters(in: .whitespacesAndNewlines), !agentError.isEmpty {
+            dismissedAgentError = agentError
+        }
+    }
+
+    var overallSyncState: SkrinSyncState {
+        if !isPaired {
+            return .unpaired
+        }
+        guard let status else {
+            return .starting
+        }
+        return status.overallSyncState
+    }
+
+    var menuBarSymbol: String {
+        switch overallSyncState {
+        case .paused:
+            return "pause.circle"
+        case .synced, .syncing, .scanning:
+            return "shippingbox.fill"
+        default:
+            return "shippingbox"
+        }
+    }
+
+    var stateLabel: String {
+        switch overallSyncState {
+        case .unpaired:
+            return "Not paired"
+        case .starting:
+            return "Starting…"
+        case .paused:
+            return "Paused"
+        case .error:
+            return "Needs attention"
+        case .syncing:
+            if let pct = status?.activeSyncProgress {
+                return "Syncing \(pct)%"
+            }
+            return "Syncing…"
+        case .scanning:
+            return "Checking…"
+        case .synced:
+            return "Synced"
+        case .offline:
+            return "Offline"
+        }
+    }
+
+    /// The state in a few more words, for the top of the menu and the Folders window.
+    var summaryLabel: String {
+        let synced = (status?.folders ?? []).filter { $0.isSynced }
+        switch overallSyncState {
+        case .synced:
+            return synced.isEmpty ? "Connected" : "Everything is synced"
+        case .error:
+            let files = synced.reduce(0) { $0 + ($1.syncErrors ?? 0) }
+            if files == 0 {
+                return stateLabel
+            }
+            return files == 1 ? "1 file needs attention" : "\(files) files need attention"
+        default:
+            return stateLabel
+        }
+    }
+
+    func agentBinaryURL() -> URL? {
+        if let bundled = Bundle.main.executableURL?
+            .deletingLastPathComponent()
+            .appendingPathComponent("skrin-agent"),
+            FileManager.default.isExecutableFile(atPath: bundled.path)
+        {
+            return bundled
+        }
+
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let candidates = [
+            home.appendingPathComponent(".local/bin/skrin-agent"),
+            URL(fileURLWithPath: "/usr/local/bin/skrin-agent"),
+            URL(fileURLWithPath: "/opt/homebrew/bin/skrin-agent"),
+        ]
+        return candidates.first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    func bootstrap() async {
+        await refreshStatus()
+        if isPaired && status == nil {
+            startAgentIfNeeded()
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            await refreshStatus()
+        }
+    }
+
+    func startEventStream() {
+        eventTask?.cancel()
+        eventTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.consumeEventsOnce()
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+            }
+        }
+    }
+
+    private func consumeEventsOnce() async {
+        isPaired = FileManager.default.fileExists(atPath: Self.configURL.path)
+        var request = URLRequest(url: apiBase.appendingPathComponent("api/events"))
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        do {
+            let (bytes, response) = try await eventSession.bytes(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                status = nil
+                return
+            }
+            for try await line in bytes.lines {
+                if Task.isCancelled { break }
+                guard line.hasPrefix("data: ") else { continue }
+                let jsonString = String(line.dropFirst(6))
+                guard let data = jsonString.data(using: .utf8) else { continue }
+                if let decoded = try? JSONDecoder().decode(AgentStatus.self, from: data) {
+                    status = decoded
+                    isPaired = FileManager.default.fileExists(atPath: Self.configURL.path)
+                    if errorMessage?.hasPrefix("Could not reach") == true {
+                        errorMessage = nil
+                    }
+                }
+            }
+        } catch {
+            if !Task.isCancelled {
+                status = nil
+            }
+        }
+    }
+
+    func refreshStatus() async {
+        isPaired = FileManager.default.fileExists(atPath: Self.configURL.path)
+        let url = apiBase.appendingPathComponent("api/status")
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 3
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                status = nil
+                return
+            }
+            status = try JSONDecoder().decode(AgentStatus.self, from: data)
+            if errorMessage?.hasPrefix("Could not reach") == true {
+                errorMessage = nil
+            }
+        } catch {
+            status = nil
+        }
+    }
+
+    func togglePause() async {
+        guard let current = status else { return }
+        isBusy = true
+        pendingPause = !current.paused
+        errorMessage = nil
+        defer {
+            isBusy = false
+            pendingPause = nil
+        }
+
+        let url = apiBase.appendingPathComponent("api/pause")
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONEncoder().encode(["paused": !current.paused])
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                errorMessage = "Could not change sync state."
+                return
+            }
+            status = try JSONDecoder().decode(AgentStatus.self, from: data)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func pair() async {
+        let server = pairServer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let code = pairCode.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !server.isEmpty, !code.isEmpty else {
+            errorMessage = "Enter both server URL and pairing code."
+            return
+        }
+        guard let binary = agentBinaryURL() else {
+            errorMessage = "skrin-agent was not found. Rebuild Skrin.app or run the installer."
+            return
+        }
+
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+
+        let hostName = Host.current().localizedName ?? "Mac"
+        do {
+            try await runProcess(binary: binary, args: [
+                "pair",
+                "--server", server,
+                "--code", code,
+                "--name", hostName,
+            ])
+            pairCode = ""
+            isPaired = true
+            showPairing = false
+            startAgentIfNeeded()
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            await refreshStatus()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    func handleDeepLink(_ url: URL) {
+        guard url.scheme == "skrin", url.host == "pair" else { return }
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        if let server = components?.queryItems?.first(where: { $0.name == "server" })?.value, !server.isEmpty {
+            pairServer = server
+        }
+        if let code = components?.queryItems?.first(where: { $0.name == "code" })?.value, !code.isEmpty {
+            pairCode = code
+            showPairing = true
+            Task {
+                await pair()
+            }
+        } else {
+            showPairing = true
+        }
+    }
+
+    func startAgentIfNeeded() {
+        if let existing = agentProcess, existing.isRunning {
+            return
+        }
+        guard isPaired, let binary = agentBinaryURL() else {
+            return
+        }
+
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["run"]
+        process.environment = Self.agentEnvironment()
+        process.standardOutput = Pipe()
+        process.standardError = Pipe()
+        process.terminationHandler = { [weak self] _ in
+            Task { @MainActor in
+                self?.agentProcess = nil
+            }
+        }
+
+        do {
+            try process.run()
+            agentProcess = process
+        } catch {
+            errorMessage = "Could not start skrin-agent: \(error.localizedDescription)"
+        }
+    }
+
+    func stopAgent() {
+        eventTask?.cancel()
+        eventTask = nil
+        if let process = agentProcess, process.isRunning {
+            process.terminate()
+        }
+        agentProcess = nil
+
+        // Wait for the helper inside this app to stop, also one left by an earlier launch.
+        // Otherwise an updated app would find the old helper still running and use that.
+        let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/skrin-agent").path
+        let pattern = "^" + NSRegularExpression.escapedPattern(for: helper)
+        Self.runTool("/usr/bin/pkill", ["-f", pattern])
+        let deadline = Date().addingTimeInterval(8)
+        while Date() < deadline, Self.runTool("/usr/bin/pgrep", ["-f", pattern]) {
+            usleep(100_000)
+        }
+    }
+
+    @discardableResult
+    private static func runTool(_ path: String, _ arguments: [String]) -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = arguments
+        process.standardOutput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    func setLaunchAtLogin(_ enabled: Bool) {
+        errorMessage = nil
+        do {
+            if enabled {
+                try SMAppService.mainApp.register()
+            } else {
+                try SMAppService.mainApp.unregister()
+            }
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+        } catch {
+            launchAtLogin = (SMAppService.mainApp.status == .enabled)
+            errorMessage = "Could not update launch at login: \(error.localizedDescription)"
+        }
+    }
+
+    func openInBrowser() {
+        let raw = status?.serverURL ?? pairServer
+        if let url = URL(string: raw) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func openFolder(_ path: String) {
+        NSWorkspace.shared.open(URL(fileURLWithPath: path))
+    }
+
+    func openFolderInBrowser(_ folder: AgentFolder) {
+        let candidate = (status?.serverURL.isEmpty == false ? status?.serverURL : nil) ?? pairServer
+        let base = candidate.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        if let url = URL(string: "\(base)/folders/\(folder.id)") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func chooseFolder(prompt: String, initialPath: String? = nil) -> String? {
+        NSApp.activate(ignoringOtherApps: true)
+        let panel = NSOpenPanel()
+        panel.title = prompt
+        panel.prompt = "Choose"
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if let initialPath, !initialPath.isEmpty {
+            panel.directoryURL = URL(fileURLWithPath: initialPath)
+        } else {
+            panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+        }
+        return panel.runModal() == .OK ? panel.url?.path : nil
+    }
+
+    func inspectFolder(path: String) async throws -> FolderInspection {
+        var components = URLComponents(url: apiBase.appendingPathComponent("api/folders/inspect"), resolvingAgainstBaseURL: false)!
+        components.queryItems = [URLQueryItem(name: "path", value: path)]
+        var request = URLRequest(url: components.url!)
+        request.timeoutInterval = 5
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+            throw NSError(domain: "SkrinAgent", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not inspect folder."])
+        }
+        return try JSONDecoder().decode(FolderInspection.self, from: data)
+    }
+
+    func mapVolume(id: Int64, path: String) async -> Bool {
+        await sendFolderAction(
+            endpoint: "api/folders/map",
+            body: ["id": id, "path": path],
+            fallbackError: "Could not map folder."
+        )
+    }
+
+    func createVolume(name: String, kind: String, path: String) async -> Bool {
+        await sendFolderAction(
+            endpoint: "api/folders/create",
+            body: ["name": name, "kind": kind, "path": path],
+            fallbackError: "Could not create folder."
+        )
+    }
+
+    func unmapVolume(id: Int64) async -> Bool {
+        await sendFolderAction(
+            endpoint: "api/folders/unmap",
+            body: ["id": id],
+            fallbackError: "Could not unlink folder."
+        )
+    }
+
+    func deleteVolume(id: Int64) async -> Bool {
+        await sendFolderAction(
+            endpoint: "api/folders/delete",
+            body: ["id": id],
+            fallbackError: "Could not delete folder."
+        )
+    }
+
+    private func sendFolderAction(endpoint: String, body: [String: Any], fallbackError: String) async -> Bool {
+        isBusy = true
+        errorMessage = nil
+        defer { isBusy = false }
+
+        var request = URLRequest(url: apiBase.appendingPathComponent(endpoint))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                errorMessage = fallbackError
+                return false
+            }
+            if http.statusCode != 200 {
+                let message = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                errorMessage = (message?.isEmpty == false) ? message! : fallbackError
+                return false
+            }
+            status = try JSONDecoder().decode(AgentStatus.self, from: data)
+            return true
+        } catch {
+            errorMessage = error.localizedDescription
+            return false
+        }
+    }
+
+    private static func agentEnvironment() -> [String: String] {
+        var env = ProcessInfo.processInfo.environment
+        // GUI apps on macOS start with a minimal PATH that omits Homebrew (/usr/local/bin on Intel, /opt/homebrew/bin on Apple Silicon).
+        let extra = "/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        env["PATH"] = env["PATH"].map { "\($0):\(extra)" } ?? extra
+        return env
+    }
+
+    private func runProcess(binary: URL, args: [String]) async throws {
+        let env = Self.agentEnvironment()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = binary
+                process.arguments = args
+                process.environment = env
+                let stderr = Pipe()
+                process.standardOutput = Pipe()
+                process.standardError = stderr
+
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    if process.terminationStatus == 0 {
+                        continuation.resume()
+                    } else {
+                        let data = stderr.fileHandleForReading.readDataToEndOfFile()
+                        let message = String(data: data, encoding: .utf8)?
+                            .trimmingCharacters(in: .whitespacesAndNewlines)
+                        continuation.resume(throwing: NSError(
+                            domain: "SkrinAgent",
+                            code: Int(process.terminationStatus),
+                            userInfo: [NSLocalizedDescriptionKey: message?.isEmpty == false ? message! : "Pairing failed."]
+                        ))
+                    }
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+}

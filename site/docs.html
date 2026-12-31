@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Skrin Docs</title>
+        <meta
+            name="description"
+            content="Documentation for self-hosting Skrin, configuring reverse proxies, connecting devices, and keeping your files safe."
+        />
+        <meta name="robots" content="noindex" />
+        <meta name="color-scheme" content="light dark" />
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+        <script>
+            try {
+                const t = localStorage.getItem('skrin-docs-theme');
+                if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t);
+            } catch {}
+        </script>
+    </head>
+    <body>
+        <div id="root"></div>
+        <script type="module" src="/src/docs/main.tsx"></script>
+    </body>
+</html>

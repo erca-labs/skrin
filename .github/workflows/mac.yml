@@ -1,0 +1,104 @@
+name: Mac app
+
+on:
+    push:
+        branches:
+            - '**'
+        tags:
+            - 'v*'
+        paths:
+            - 'macos/**'
+            - 'cmd/agent/**'
+            - 'go.mod'
+            - 'go.sum'
+            - 'scripts/build-macos-app.sh'
+            - '.github/workflows/mac.yml'
+
+concurrency:
+    group: mac-${{ github.ref }}
+    cancel-in-progress: ${{ github.ref_type == 'branch' }}
+
+# Writing is for publishing a release.
+permissions:
+    contents: write
+
+jobs:
+    build:
+        # Needs Xcode 26 or later: the app only gets Liquid Glass when it is built with that SDK.
+        runs-on: macos-26
+        timeout-minutes: 30
+        env:
+            RELEASE: ${{ github.ref_type == 'tag' }}
+            # Where installed apps look for updates (published as GitHub Release assets).
+            SKRIN_MAC_RELEASES: https://github.com/erca-labs/skrin/releases/latest/download
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+
+            - name: Install Go
+              uses: actions/setup-go@v5
+              with:
+                  go-version-file: go.mod
+
+            - name: Load the signing certificate
+              if: env.RELEASE == 'true'
+              env:
+                  CERTIFICATE: ${{ secrets.MAC_CERTIFICATE }}
+                  CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+              run: |
+                  keychain="$RUNNER_TEMP/release.keychain-db"
+                  password="$(openssl rand -hex 24)"
+                  printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+                  security create-keychain -p "$password" "$keychain"
+                  security set-keychain-settings -lut 3600 "$keychain"
+                  security unlock-keychain -p "$password" "$keychain"
+                  security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+                  rm "$RUNNER_TEMP/certificate.p12"
+                  security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+                  security list-keychains -d user -s "$keychain" login.keychain-db
+
+            - name: Build a release
+              if: env.RELEASE == 'true'
+              env:
+                  # The SHA-1 of the "Skrin Mac Release" certificate. Never change it: macOS would
+                  # ask everyone for folder access again.
+                  SKRIN_SIGN_IDENTITY: 9432F89C9AF891A5EC44F13B5FD6908243FE42FE
+              run: SKRIN_FEED_URL="$SKRIN_MAC_RELEASES/appcast.xml" scripts/build-macos-app.sh "${GITHUB_REF_NAME#v}"
+
+            - name: Build
+              if: env.RELEASE != 'true'
+              run: scripts/build-macos-app.sh
+
+            - name: Check that the app starts
+              run: |
+                  dist/Skrin.app/Contents/MacOS/SkrinMenuBar &
+                  app=$!
+                  sleep 10
+                  kill "$app"
+
+            # Not signed: macOS has been seen refusing a disk image signed without an Apple certificate.
+            - name: Build the disk image
+              run: |
+                  python3 -m venv "$RUNNER_TEMP/dmgbuild"
+                  "$RUNNER_TEMP/dmgbuild/bin/pip" install --quiet dmgbuild==2.0.0
+                  "$RUNNER_TEMP/dmgbuild/bin/dmgbuild" -s macos/dmg.py Skrin dist/Skrin.dmg
+                  hdiutil verify -quiet dist/Skrin.dmg
+
+            - name: Publish
+              if: env.RELEASE == 'true'
+              env:
+                  GH_TOKEN: ${{ github.token }}
+                  SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+              run: |
+                  # The zip is for updates and the Terminal line, the disk image for the download button.
+                  mkdir release
+                  sparkle=macos/.build/artifacts/sparkle/Sparkle/bin
+                  ditto -c -k --sequesterRsrc --keepParent dist/Skrin.app release/Skrin.zip
+                  printf %s "$SPARKLE_PRIVATE_KEY" | "$sparkle/generate_appcast" \
+                      --ed-key-file - \
+                      --maximum-deltas 0 \
+                      --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" \
+                      release
+                  grep -q 'sparkle:edSignature=' release/appcast.xml
+                  gh release create "$GITHUB_REF_NAME" dist/Skrin.dmg release/Skrin.zip release/appcast.xml \
+                      --repo "$GITHUB_REPOSITORY" --verify-tag --title "Skrin ${GITHUB_REF_NAME#v}" --notes "Skrin for Mac."

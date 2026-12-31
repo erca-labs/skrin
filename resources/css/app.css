@@ -1,0 +1,289 @@
+@import 'tailwindcss';
+@import '@fontsource-variable/geist';
+
+@source '../js';
+
+/*
+ * Design tokens (docs/brand.md). Components use the semantic names (bg-background,
+ * bg-card, text-muted-foreground, text-up-text, ...) and never raw hex values or
+ * dark: classes. Every token holds both values via CSS light-dark().
+ */
+
+:root {
+    color-scheme: light dark;
+
+    /* Three layers: the ground, the sheet that lies on it, and what floats above both. */
+    --background: light-dark(#f3f4f6, #0a0b0d);
+    --card: light-dark(#ffffff, #141619);
+    --popover: light-dark(#ffffff, #1f2227);
+    /* The part of the sheet that tells about what is open in the rest of it. */
+    --panel: light-dark(#fafbfc, #17191d);
+    --foreground: light-dark(#16181d, #eff1f4);
+    --muted: light-dark(rgb(18 24 38 / 0.05), rgb(255 255 255 / 0.065));
+    --muted-foreground: light-dark(#5c626d, #9ba2ae);
+    --border: light-dark(rgb(18 24 38 / 0.09), rgb(255 255 255 / 0.08));
+
+    /* Blue marks what is chosen, and what can be followed. */
+    --primary: light-dark(#185fd2, #7db1ff);
+    --primary-foreground: light-dark(#ffffff, #0b1a33);
+    --selected: light-dark(#e9f1fe, rgb(84 148 255 / 0.17));
+    --input: light-dark(#7c838f, #6d7480);
+    --ring: var(--primary);
+
+    /* The one main action of a page, as ink. */
+    --action-from: light-dark(#30343d, #ffffff);
+    --action-to: light-dark(#17191e, #dfe3e9);
+    --action-foreground: light-dark(#ffffff, #14161a);
+    /* Every other button, and the item picked in the sidebar. In the dark it lightens whatever it lies on. */
+    --control: light-dark(#ffffff, rgb(255 255 255 / 0.09));
+
+    --control-hover: light-dark(#f5f6f8, rgb(255 255 255 / 0.13));
+    --control-active: light-dark(#e9ebef, rgb(255 255 255 / 0.17));
+    /* The chosen one of a few, which lies on a grey fill. */
+    --picked: light-dark(#ffffff, #40444d);
+
+    /* How tall buttons and fields are: easy to tap by default, and smaller for a mouse. */
+    --control-height: 2.5rem;
+
+    /* Sync and health state only. Always paired with text or an icon. */
+    --up: light-dark(#1b7348, #6bcf9c);
+    --up-text: light-dark(#1b7348, #6bcf9c);
+    --down: light-dark(#c92a2a, #ff8a80);
+    --down-text: light-dark(#b42318, #ff8a80);
+    --alert: light-dark(#b42318, #9b1c1c);
+    --alert-foreground: #ffffff;
+
+    --overlay: rgb(10 14 22 / 0.42);
+
+    /* The mark and the folders share one blue, lit from above. */
+    --mark-from: #6fb2ff;
+    --mark-to: #1c62d6;
+    --folder-back-from: #4d97ee;
+    --folder-back-to: #2a6fd2;
+    --folder-front-from: #a5d0ff;
+    --folder-front-to: #5b9ff0;
+    --folder-edge: rgb(255 255 255 / 0.7);
+
+    /* File icons are sheets of paper, also in the dark. The colour of the drawing says what kind of file it is. */
+    --paper-from: light-dark(#ffffff, #e3e6eb);
+    --paper-to: light-dark(#eef0f4, #c6cbd4);
+    --paper-fold: light-dark(#dfe3ea, #a9b0bc);
+    --paper-edge: rgb(27 34 51 / 0.14);
+    /* The screen of a device that isn't connected. */
+    --screen-off: light-dark(#a7aeba, #7d8491);
+    --kind-sheet: #23936b;
+    --kind-pdf: #d5566a;
+    --kind-document: #3b7de0;
+    --kind-text: #737a86;
+    --kind-archive: #a87426;
+    --kind-code: #8468d8;
+    --kind-picture: #2a8fb0;
+    --kind-media: #c2569a;
+
+    /* Each edge is half a pixel of shadow instead of a border, so it blends with whatever lies behind it. */
+    --edge: light-dark(rgb(18 24 38 / 0.14), rgb(255 255 255 / 0.14));
+    --shine: light-dark(rgb(255 255 255 / 0.9), rgb(255 255 255 / 0.12));
+    --shade: light-dark(rgb(18 24 38 / 0.16), rgb(0 0 0 / 0.9));
+    --shade-near: light-dark(rgb(18 24 38 / 0.08), rgb(0 0 0 / 0.4));
+}
+
+@media (min-width: 48rem) and (pointer: fine) {
+    :root {
+        --control-height: 2.125rem;
+    }
+}
+
+/* Forces one scheme, for the side-by-side view on /design. */
+:root[data-scheme='light'] {
+    color-scheme: light;
+}
+
+:root[data-scheme='dark'] {
+    color-scheme: dark;
+}
+
+@theme inline {
+    /* Only the brand tokens exist, so stray palettes, shadows, or radii do nothing. */
+    --color-*: initial;
+    --radius-*: initial;
+    --shadow-*: initial;
+    --text-*: initial;
+
+    --color-transparent: transparent;
+    --color-current: currentColor;
+    --color-background: var(--background);
+    --color-card: var(--card);
+    --color-popover: var(--popover);
+    --color-panel: var(--panel);
+    --color-foreground: var(--foreground);
+    --color-muted: var(--muted);
+    --color-muted-foreground: var(--muted-foreground);
+    --color-border: var(--border);
+    --color-primary: var(--primary);
+    --color-primary-foreground: var(--primary-foreground);
+    --color-selected: var(--selected);
+    --color-action-foreground: var(--action-foreground);
+    --color-control: var(--control);
+    --color-control-hover: var(--control-hover);
+    --color-control-active: var(--control-active);
+    --color-picked: var(--picked);
+    --color-input: var(--input);
+    --color-ring: var(--ring);
+    --color-up: var(--up);
+    --color-up-text: var(--up-text);
+    --color-down: var(--down);
+    --color-down-text: var(--down-text);
+    --color-alert: var(--alert);
+    --color-alert-foreground: var(--alert-foreground);
+    --color-overlay: var(--overlay);
+
+    --shadow-control: 0 0 0 0.5px var(--edge), 0 1px 2px var(--shade-near);
+    --shadow-action: inset 0 1px 0 rgb(255 255 255 / 0.18), 0 1px 2px var(--shade);
+    --shadow-sheet: 0 0 0 0.5px var(--edge), 0 1px 1px var(--shade-near), 0 12px 32px -12px var(--shade);
+    --shadow-float:
+        0 0 0 0.5px var(--edge), inset 0 1px 0 var(--shine), 0 2px 4px var(--shade-near), 0 14px 34px -8px var(--shade);
+
+    --drop-shadow-paper: 0 0.5px 0.6px rgb(12 18 30 / 0.22), 0 1.5px 2px rgb(12 18 30 / 0.13);
+
+    --radius-sm: 0.375rem;
+    --radius-md: 0.5625rem;
+    --radius-lg: 0.75rem;
+    --radius-xl: 1rem;
+    /* Concentric with rounded phone displays at inset-x-2 bottom-2 (8px), keeping 2rem when there is no bottom safe area. */
+    --radius-sheet: clamp(2rem, calc(env(safe-area-inset-bottom) + 1.125rem), 3.375rem);
+    --radius-full: 9999px;
+
+    --font-sans: 'Geist Variable', ui-sans-serif, system-ui, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+    /* A new size is also added to cn() in lib/utils.ts. */
+    --text-nav: 0.71875rem;
+    --text-nav--line-height: 1.2;
+    --text-code: 0.8125rem;
+    --text-code--line-height: 1.45;
+    --text-sm: 0.875rem;
+    --text-sm--line-height: 1.45;
+    --text-base: 0.9375rem;
+    --text-base--line-height: 1.5;
+    /* iOS zooms in on a field with smaller text. */
+    --text-field: 1rem;
+    --text-field--line-height: 1.5;
+    --text-logo: 1.1875rem;
+    --text-logo--line-height: 1.1;
+    --text-title: 1.25rem;
+    --text-title--line-height: 1.25;
+    --text-title-lg: 1.625rem;
+    --text-title-lg--line-height: 1.2;
+    /* Page titles on a phone, as large as the phone's own. */
+    --text-title-xl: 2.0625rem;
+    --text-title-xl--line-height: 1.12;
+}
+
+@layer base {
+    *,
+    ::before,
+    ::after {
+        border-color: var(--border);
+    }
+
+    body {
+        background: var(--background);
+        color: var(--foreground);
+        @apply font-sans text-base tracking-[-0.006em];
+    }
+
+    h1 {
+        @apply text-title-xl font-semibold tracking-[-0.04em] text-balance md:text-title-lg md:tracking-[-0.035em];
+    }
+
+    h2 {
+        @apply text-base font-semibold tracking-[-0.015em] text-balance;
+    }
+
+    code {
+        @apply font-mono text-code;
+    }
+
+    a,
+    button {
+        touch-action: manipulation;
+        /* Pressed states below replace the grey flash. */
+        -webkit-tap-highlight-color: transparent;
+    }
+
+    /* As light as the strokes of the type. */
+    .lucide {
+        stroke-width: 1.75;
+    }
+
+    :focus-visible {
+        outline: 2px solid var(--ring);
+        outline-offset: 2px;
+    }
+}
+
+/* The fill of the main action. */
+@utility bg-action {
+    background-image: linear-gradient(var(--action-from), var(--action-to));
+}
+
+/* The tile that the mark sits on, as on the home screen. */
+@utility bg-paper {
+    background-image: linear-gradient(var(--paper-from), var(--paper-to));
+}
+
+/* See-through enough to feel like it floats, and solid enough to read on. */
+@utility bg-glass {
+    background-color: color-mix(in oklab, var(--popover) 88%, transparent);
+    backdrop-filter: blur(24px) saturate(1.7);
+}
+
+@keyframes skrin-overlay-in {
+    from {
+        opacity: 0;
+    }
+    to {
+        opacity: 1;
+    }
+}
+
+@keyframes skrin-sheet-in {
+    from {
+        transform: translateY(calc(100% + 2rem));
+    }
+    to {
+        transform: translateY(0);
+    }
+}
+
+@keyframes skrin-dialog-in {
+    from {
+        opacity: 0;
+        transform: scale(0.97);
+    }
+    to {
+        opacity: 1;
+        transform: scale(1);
+    }
+}
+
+.skrin-dialog-overlay[data-state='open'] {
+    animation: skrin-overlay-in 180ms ease-out;
+}
+
+.skrin-dialog-content[data-state='open'] {
+    animation: skrin-sheet-in 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (min-width: 640px) {
+    .skrin-dialog-content[data-state='open'] {
+        animation: skrin-dialog-in 160ms ease-out;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .skrin-dialog-overlay[data-state='open'],
+    .skrin-dialog-content[data-state='open'] {
+        animation: none;
+    }
+}

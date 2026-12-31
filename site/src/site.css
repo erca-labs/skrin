@@ -1,0 +1,869 @@
+@import '@fontsource-variable/geist';
+
+/* The app's colours: a nearly grey ground, white sheets and ink. The files are what has colour. */
+:root {
+    color-scheme: light dark;
+    --back: light-dark(#fff, #0a0b0d);
+    --ground: light-dark(#f3f4f6, #141619);
+    --ink: light-dark(#16181d, #eff1f4);
+    --text: light-dark(#474c56, #b4bac5);
+    --quiet: light-dark(#5c626d, #9ba2ae);
+    --blue: light-dark(#185fd2, #7db1ff);
+    --edge: light-dark(#12182617, #ffffff1a);
+    --shade: light-dark(#0c121e33, #000c);
+    --grain: url('./pictures/grain.webp') 0 0 / 200px;
+    --lid: 110px;
+    --system: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+}
+* {
+    box-sizing: border-box;
+    margin: 0;
+    min-width: 0;
+}
+body {
+    /* Not only a colour: Chrome on a Mac can show the empty parts of the page in another shade, as wide bands. */
+    background: linear-gradient(var(--back), var(--back)) var(--back);
+    color: var(--text);
+    font:
+        400 19px/1.5 'Geist Variable',
+        var(--system);
+    -webkit-font-smoothing: antialiased;
+}
+a {
+    color: inherit;
+}
+:focus-visible {
+    outline: 2.5px solid var(--blue);
+    outline-offset: 3px;
+    border-radius: 8px;
+}
+
+.hero {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    background: var(--grain) var(--ground);
+}
+.top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    max-width: 1168px;
+    height: 76px;
+    margin: 0 auto;
+    padding: 0 24px;
+    font-size: 16px;
+}
+.top a {
+    padding: 10px 0;
+    text-decoration: none;
+}
+.top-nav {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+}
+.wordmark {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    color: var(--ink);
+    font-size: 25px;
+    font-weight: 600;
+    letter-spacing: -0.035em;
+}
+.wordmark svg {
+    width: 27px;
+}
+
+.intro {
+    padding: 24px 20px 0;
+    text-align: center;
+}
+h1 {
+    color: var(--ink);
+    font-size: clamp(46px, 5.9vw, 84px);
+    font-weight: 600;
+    line-height: 1;
+    letter-spacing: -0.05em;
+    text-wrap: balance;
+}
+h1 span {
+    white-space: nowrap;
+}
+.intro p {
+    max-width: 30em;
+    margin: 16px auto 0;
+    text-wrap: balance;
+}
+.button {
+    display: inline-flex;
+    align-items: center;
+    min-height: 54px;
+    margin: 24px 0 16px;
+    padding: 0 28px;
+    border-radius: 16px;
+    background: linear-gradient(light-dark(#30343d, #fff), light-dark(#17191e, #dfe3e9));
+    box-shadow:
+        inset 0 1px 0 #ffffff2e,
+        0 1px 2px var(--shade),
+        0 10px 20px -10px var(--shade);
+    color: light-dark(#fff, #14161a);
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.shots {
+    position: relative;
+    max-width: 1168px;
+    margin: 0 auto;
+    padding: 48px 24px 72px;
+}
+img {
+    display: block;
+    width: 100%;
+    height: auto;
+}
+.desk img {
+    width: 92%;
+    border-radius: 16px;
+    box-shadow:
+        0 0 0 1px var(--edge),
+        0 2px 4px light-dark(#0c121e0f, #0006),
+        0 32px 64px -24px var(--shade);
+}
+.phone img,
+.phone-frame {
+    border: 7px solid light-dark(#16181d, #33373f);
+    border-radius: 34px;
+    box-shadow: 0 24px 50px -14px light-dark(#0c121e66, #000c);
+}
+.shots .phone img {
+    position: absolute;
+    right: 24px;
+    bottom: 40px;
+    width: 23.5%;
+}
+
+h2 {
+    color: var(--ink);
+    font-size: clamp(36px, 4.3vw, 60px);
+    font-weight: 600;
+    line-height: 1.05;
+    letter-spacing: -0.045em;
+    text-wrap: balance;
+}
+h2 + p {
+    margin-top: 16px;
+    text-wrap: balance;
+}
+section {
+    max-width: 1168px;
+    margin: 0 auto;
+    padding: 72px 24px;
+    scroll-margin-top: 8px;
+}
+/* Files drift slowly behind what's on the page. */
+.files {
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    overflow: hidden;
+    pointer-events: none;
+}
+.file {
+    position: absolute;
+}
+.file svg {
+    display: block;
+    width: 100%;
+    filter: drop-shadow(0 1px 1.5px light-dark(#0c121e33, #0008)) drop-shadow(0 14px 16px light-dark(#0c121e1f, #0008));
+}
+.far {
+    opacity: 0.75;
+}
+.far svg {
+    filter: blur(2.5px);
+}
+/* Paper stays light in the dark. */
+.paper-from {
+    stop-color: light-dark(#fff, #e3e6eb);
+}
+.paper-to {
+    stop-color: light-dark(#eef0f4, #c6cbd4);
+}
+.fold {
+    fill: light-dark(#dfe3ea, #a9b0bc);
+}
+@media (prefers-reduced-motion: no-preference) {
+    .file svg {
+        animation: drift var(--time) var(--wait) ease-in-out infinite alternate;
+    }
+}
+@keyframes drift {
+    from {
+        transform: translate(-9px, 12px) rotate(-5deg);
+    }
+    to {
+        transform: translate(9px, -14px) rotate(6deg);
+    }
+}
+.folders {
+    padding-top: 112px;
+    text-align: center;
+}
+.folders p {
+    max-width: 29em;
+    margin-inline: auto;
+}
+.screen {
+    /* From the right edge to the middle of Skrin's icon in the menu bar. */
+    --icon: 352px;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    height: 540px;
+    margin-top: 48px;
+    border-radius: 24px;
+    background: url('./pictures/wallpaper-light.webp') 50% 0 / cover;
+    box-shadow: inset 0 0 0 1px #ffffff26;
+}
+@media (prefers-color-scheme: dark) {
+    .screen {
+        background-image: url('./pictures/wallpaper-dark.webp');
+    }
+}
+.menubar {
+    display: flex;
+    align-items: center;
+    gap: 22px;
+    height: 36px;
+    padding: 0 20px 0 24px;
+    background: light-dark(#0a3a6e2e, #0003);
+    color: #fff;
+    font:
+        500 14px/1 -apple-system,
+        BlinkMacSystemFont,
+        'Segoe UI',
+        system-ui,
+        sans-serif;
+    text-shadow: 0 1px 3px #0a254459;
+    white-space: nowrap;
+}
+.menubar b {
+    font-weight: 700;
+}
+.menubar .open {
+    position: absolute;
+    right: calc(var(--icon) - 20px);
+    display: grid;
+    width: 40px;
+    height: 28px;
+    place-items: center;
+    border-radius: 8px;
+    background: #ffffff4d;
+}
+.menubar svg {
+    display: block;
+    width: 19px;
+    height: 19px;
+}
+.menubar .open svg {
+    width: 23px;
+    height: 23px;
+}
+.status {
+    display: flex;
+    align-items: center;
+    gap: 17px;
+    margin-left: auto;
+    font-variant-numeric: tabular-nums;
+}
+.menu {
+    position: absolute;
+    top: 44px;
+    right: calc(var(--icon) - 170px);
+    width: 340px;
+    border-radius: 26px;
+    box-shadow:
+        0 0 0 0.5px #0003,
+        0 24px 50px -8px #04204073;
+}
+
+.pair {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    align-items: center;
+    gap: 72px;
+}
+.phone-frame {
+    position: relative;
+    overflow: hidden;
+    background: light-dark(#fff, #141619);
+}
+.pair .phone-frame {
+    width: 100%;
+    max-width: 320px;
+    margin: 0 auto;
+}
+.frame img {
+    opacity: 0;
+    transition: opacity 0.25s;
+}
+.frame + .frame img {
+    position: absolute;
+    inset: 0;
+}
+.frame.on img {
+    opacity: 1;
+}
+/* The next picture covers the last one, which stays until then. */
+.frame:not(.on) img {
+    transition-delay: 0.2s;
+}
+.finger {
+    position: absolute;
+    width: 46px;
+    height: 46px;
+    margin: -23px;
+    border-radius: 50%;
+    background: light-dark(#185fd240, #7db1ff59);
+    box-shadow: inset 0 0 0 1.5px light-dark(#185fd299, #7db1ff);
+    animation: press 0.5s both;
+}
+@keyframes press {
+    from {
+        opacity: 0;
+        transform: scale(1.7);
+    }
+    55% {
+        opacity: 1;
+        transform: scale(0.85);
+    }
+}
+.found {
+    position: absolute;
+    top: 53.7%;
+    left: 1.5%;
+    width: 97%;
+    height: 7.6%;
+    border-radius: 12px;
+    background: light-dark(#185fd224, #7db1ff33);
+    animation: found 1.8s 0.3s both;
+}
+@keyframes found {
+    from,
+    to {
+        opacity: 0;
+    }
+    25%,
+    60% {
+        opacity: 1;
+    }
+}
+.says {
+    margin-top: 28px;
+    color: var(--ink);
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.025em;
+    animation: says 0.4s both;
+}
+@keyframes says {
+    from {
+        opacity: 0;
+        transform: translateY(6px);
+    }
+}
+
+.anywhere {
+    text-align: center;
+}
+.places {
+    display: grid;
+    grid-template-columns: 1.8fr 1fr;
+    gap: 24px;
+    margin-top: 48px;
+}
+figure {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    container-type: inline-size;
+    border-radius: 24px;
+}
+figcaption {
+    padding: 32px;
+    color: var(--ink);
+    font-size: 24px;
+    font-weight: 600;
+    line-height: 1.25;
+    letter-spacing: -0.025em;
+    text-align: left;
+}
+.computer {
+    background: var(--grain) var(--ground);
+}
+/* It goes on outside the picture, to the right and below. */
+.window {
+    position: absolute;
+    bottom: -10px;
+    left: 20%;
+    overflow: hidden;
+    width: 98%;
+    border-radius: 16px;
+    box-shadow:
+        0 0 0 1px var(--edge),
+        0 24px 60px -16px var(--shade);
+}
+.address {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 38px;
+    background: light-dark(#e6e8ec, #24272d);
+    color: var(--quiet);
+    font-size: 14px;
+}
+.address svg {
+    width: 13px;
+    height: 13px;
+}
+.frames {
+    position: relative;
+}
+/* The photo, as a file on the computer's desktop. */
+.lake {
+    position: absolute;
+    top: 46%;
+    left: 32px;
+    width: 12.5%;
+    color: var(--ink);
+    font-size: 14px;
+    font-weight: 500;
+    line-height: 1.2;
+}
+.lake img {
+    margin-bottom: 7px;
+    border: 3px solid light-dark(#fff, #e3e6eb);
+    border-radius: 6px;
+    box-shadow: 0 4px 12px var(--shade);
+}
+.dragged {
+    --to: 45cqw, 168px;
+    animation: drag 1.7s 0.15s cubic-bezier(0.5, 0, 0.2, 1) both;
+}
+.dragged svg {
+    position: absolute;
+    top: 55%;
+    left: 60%;
+    width: 26px;
+    height: 26px;
+    fill: #16181d;
+    stroke: #fff;
+    stroke-width: 1.5;
+}
+@keyframes drag {
+    to {
+        transform: translate(var(--to)) rotate(-4deg);
+    }
+}
+.pocket {
+    padding-bottom: 32px;
+    background: linear-gradient(#a5d0ff, #5b9ff0);
+}
+.pocket figcaption {
+    color: #0b1a33;
+}
+.pocket .phone-frame {
+    width: 68%;
+    max-width: 290px;
+    margin: 0 auto;
+    border-color: #16181d;
+}
+
+.promise {
+    position: relative;
+    isolation: isolate;
+    max-width: none;
+    padding: 72px 24px 330px;
+    text-align: center;
+}
+/* It reaches down over the lid of the box below. */
+.rain {
+    position: absolute;
+    inset: 0 0 calc(-1 * var(--lid));
+    z-index: -1;
+    overflow: clip;
+    pointer-events: none;
+}
+.thing {
+    position: absolute;
+    bottom: calc(var(--lid) * sqrt(1 - pow(2 * var(--left) - 1, 2)));
+    left: clamp(72px, var(--left) * 100%, 100% - 80px);
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    height: 48px;
+    padding: 0 20px 0 16px;
+    border-radius: 24px;
+    background: light-dark(#fff, #24272d);
+    box-shadow:
+        0 0 0 1px var(--edge),
+        0 1px 2px light-dark(#0c121e1f, #0008),
+        0 10px 20px -10px var(--shade);
+    color: var(--ink);
+    font-size: 16px;
+    font-weight: 600;
+    white-space: nowrap;
+    user-select: none;
+    transform: translateX(-50%) rotate(var(--tilt));
+}
+.thing svg {
+    width: 21px;
+    pointer-events: none;
+}
+.waiting {
+    visibility: hidden;
+}
+.moving .thing {
+    top: 0;
+    bottom: auto;
+    left: 0;
+    visibility: hidden;
+    pointer-events: auto;
+    cursor: pointer;
+    will-change: transform;
+}
+
+/* The box itself: the curved lid of the mark, in its blue, on a dark box. */
+.box {
+    --ink: #eff1f4;
+    --text: #b4bac5;
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: calc(var(--lid) + 24px) 0 40px;
+    border-radius: 50% 50% 0 0 / var(--lid) var(--lid) 0 0;
+    background: linear-gradient(#6fb2ff, #1c62d6 calc(var(--lid) + 60px));
+    box-shadow: inset 0 2px 1px #ffffff59;
+    color: var(--text);
+}
+.box::before {
+    position: absolute;
+    inset: 66px 0 0;
+    z-index: -1;
+    border-radius: 50% 50% 0 0 / var(--lid) var(--lid) 0 0;
+    background: var(--grain) #1b1e24;
+    box-shadow:
+        inset 0 1.5px 0 #ffffff24,
+        0 0 0 5px light-dark(#fff, #0a0b0d);
+    content: '';
+}
+.promise h2 {
+    font-size: clamp(46px, 5.9vw, 84px);
+}
+.promise span {
+    white-space: nowrap;
+}
+
+.install,
+.questions {
+    max-width: 728px;
+}
+.install {
+    padding-block: 72px;
+    text-align: center;
+}
+.install > p:last-child {
+    margin-top: 24px;
+    text-wrap: balance;
+}
+.code {
+    /* From the edge to the text. */
+    --in: 24px;
+    margin-top: 16px;
+    border-radius: 16px;
+    background: #0a0b0d99;
+    box-shadow: inset 0 0 0 1px #ffffff1a;
+    color: #e3e6eb;
+    text-align: left;
+}
+p + .code {
+    margin-top: 48px;
+}
+.code-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px 8px 0 var(--in);
+    color: #9ba2ae;
+    font-size: 16px;
+}
+.code button {
+    min-width: 88px;
+    min-height: 44px;
+    padding: 0 calc(var(--in) - 8px);
+    border: 0;
+    border-radius: 8px;
+    background: none;
+    color: #e3e6eb;
+    font: inherit;
+    font-weight: 600;
+    text-align: right;
+    cursor: pointer;
+}
+.code :focus-visible {
+    outline-color: #7db1ff;
+}
+pre {
+    overflow-x: auto;
+    padding: 4px var(--in) 24px;
+    font:
+        16px/1.6 ui-monospace,
+        SFMono-Regular,
+        Menlo,
+        Consolas,
+        monospace;
+}
+
+.questions {
+    padding-top: 112px;
+}
+.questions h2 {
+    margin-bottom: 24px;
+    text-align: center;
+}
+details {
+    border-bottom: 1px solid var(--edge);
+}
+summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    min-height: 68px;
+    margin-inline: -16px;
+    padding: 14px 16px;
+    border-radius: 8px;
+    line-height: 1.25;
+    color: var(--ink);
+    font-size: 20px;
+    font-weight: 600;
+    list-style: none;
+    cursor: pointer;
+}
+summary::-webkit-details-marker {
+    display: none;
+}
+summary::after {
+    flex: none;
+    width: 10px;
+    height: 10px;
+    margin-right: 6px;
+    border: solid currentColor;
+    border-width: 0 2.5px 2.5px 0;
+    content: '';
+    transform: translateY(-3px) rotate(45deg);
+}
+[open] > summary::after {
+    transform: translateY(3px) rotate(225deg);
+}
+details p {
+    padding: 0 40px 24px 0;
+    text-wrap: pretty;
+}
+
+footer {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px 24px;
+    align-items: center;
+    justify-content: space-between;
+    max-width: 1168px;
+    margin: 0 auto;
+    padding: 72px 24px 40px;
+    color: var(--quiet);
+    font-size: 16px;
+}
+
+@media (max-width: 960px) {
+    .menubar > span:not(.open, :nth-child(2), :nth-child(3)) {
+        display: none;
+    }
+}
+@media (max-width: 360px) {
+    .rain:not(.moving) .thing:nth-child(3) {
+        display: none;
+    }
+}
+/* The words need the room. */
+@media (max-width: 1100px) {
+    .hero .file:nth-child(3n + 1) {
+        display: none;
+    }
+}
+@media (max-width: 960px) {
+    /* Fewer of them fit on a small lid. */
+    .rain:not(.moving) .thing:nth-child(even) {
+        display: none;
+    }
+    figcaption {
+        padding: 24px;
+    }
+    .lake {
+        left: 24px;
+    }
+}
+@media (max-width: 820px) {
+    .pair {
+        gap: 40px;
+    }
+}
+
+@media (hover: hover) {
+    .top a:hover {
+        text-decoration: underline;
+        text-underline-offset: 0.25em;
+    }
+    .button:hover {
+        background: linear-gradient(light-dark(#3b404b, #f0f2f5), light-dark(#22252c, #d0d5dd));
+    }
+    .code button:hover {
+        background: #ffffff1a;
+    }
+    summary:hover {
+        background: var(--ground);
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    html {
+        scroll-behavior: smooth;
+    }
+}
+@media (max-width: 1000px) {
+    .shots .phone img {
+        border-width: 5px;
+        border-radius: 24px;
+    }
+}
+/* On a phone, the phone is enough. */
+@media (max-width: 640px) {
+    :root {
+        --lid: 56px;
+    }
+    .top {
+        height: 64px;
+        padding: 0 20px;
+    }
+    .intro {
+        padding-top: 20px;
+    }
+    h1 {
+        font-size: clamp(44px, 13.2vw, 68px);
+    }
+    .desk {
+        display: none;
+    }
+    .shots {
+        padding: 32px 20px 56px;
+    }
+    .shots .phone img {
+        position: relative;
+        inset: auto;
+        width: min(300px, 100%);
+        margin: 0 auto;
+        border-width: 8px;
+        border-radius: 40px;
+    }
+    section {
+        padding: 56px 20px;
+    }
+    .folders,
+    .questions {
+        padding-top: 88px;
+    }
+    footer {
+        padding-inline: 20px;
+    }
+    p + .code {
+        margin-top: 32px;
+    }
+    .screen {
+        --icon: 154px;
+        height: 390px;
+        margin-top: 32px;
+        border-radius: 20px;
+    }
+    .menubar {
+        gap: 16px;
+        padding: 0 14px 0 16px;
+    }
+    /* What there's room for. */
+    .menubar > span:not(.open),
+    .status > :not(:nth-child(2), :last-child) {
+        display: none;
+    }
+    .menu {
+        right: 14px;
+        width: min(290px, calc(100% - 28px));
+        border-radius: 22px;
+    }
+    .file {
+        scale: 0.72;
+    }
+    .places {
+        grid-template-columns: 1fr;
+        gap: 16px;
+        margin-top: 32px;
+    }
+    figure {
+        border-radius: 20px;
+    }
+    figcaption {
+        padding: 24px;
+    }
+    /* The photos are what matters, so the menu to the left is outside. */
+    .window {
+        position: relative;
+        bottom: auto;
+        left: -138px;
+        width: 540px;
+        height: 366px;
+        margin-bottom: 136px;
+    }
+    .lake {
+        top: auto;
+        bottom: 16px;
+        left: 24px;
+        width: 88px;
+    }
+    .dragged {
+        --to: 32cqw, -76px;
+        bottom: 38px;
+    }
+    .pair {
+        grid-template-columns: 1fr;
+        text-align: center;
+    }
+    .pair .phone-frame {
+        max-width: 280px;
+        border-width: 8px;
+        border-radius: 40px;
+    }
+    .promise {
+        padding: 56px 20px 290px;
+    }
+    .thing {
+        height: 42px;
+        padding: 0 16px 0 13px;
+    }
+    .code {
+        --in: 20px;
+    }
+    pre {
+        font-size: 14px;
+    }
+}
