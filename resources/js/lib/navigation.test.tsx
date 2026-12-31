@@ -64,12 +64,16 @@ window.addEventListener('popstate', () => showPage?.());
 
 beforeEach(() => {
     // Forgets what the previous test left behind.
+    window.history.replaceState(null, '', '/');
     window.dispatchEvent(new PopStateEvent('popstate'));
     fire('navigate');
     vi.useFakeTimers();
     prefetch.mockClear();
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+});
 
 test('knows the section of every page', () => {
     expect(sectionOf('/')).toBe('files');

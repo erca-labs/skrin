@@ -1,0 +1,6 @@
+[test]
+environment = "jsdom"
+preload = ["./resources/js/test/setup.ts"]
+isolate = "modules"
+randomize = true
+timeout = 15000
