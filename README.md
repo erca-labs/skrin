@@ -1,10 +1,35 @@
-# Skrin
+<p align="center">
+  <img src="resources/images/brand/app-icon.svg" width="76" height="76" alt="Skrin icon" />
+</p>
 
-A calm, self-hosted personal and family file sync & backup app for Mac, browser,
-and phone.
+<h1 align="center">skrin</h1>
 
-Built with **Laravel for Go**, **Inertia**, **React**, **TypeScript**,
-**Tailwind CSS v4**, and **SQLite**.
+<p align="center">
+  Calm, self-hosted personal and family file sync &amp; backup for Mac, browser, and phone.
+</p>
+
+<p align="center">
+  <a href="https://erca-labs.github.io/skrin/">Website</a> ·
+  <a href="https://erca-labs.github.io/skrin/docs/introduction/">Docs</a> ·
+  <a href="https://github.com/erca-labs/skrin/releases/latest">Mac app</a> ·
+  <a href="https://github.com/erca-labs/skrin/pkgs/container/skrin">Container image</a> ·
+  <a href="LICENSE">AGPL-3.0</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/erca-labs/skrin/actions/workflows/ci.yml">
+    <img src="https://github.com/erca-labs/skrin/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
+  </a>
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/src/pictures/desk-dark.webp" />
+    <img src="site/src/pictures/desk-light.webp" width="820" alt="Skrin web app showing a Documents folder" />
+  </picture>
+</p>
+
+Plain folders on disk are the source of truth, synced between your Mac, browser, and phone over direct LAN or Tailscale. Built with **Laravel for Go**, **Inertia**, **React**, **TypeScript**, **Tailwind CSS v4**, and **SQLite**.
 
 ## Development
 
@@ -28,6 +53,11 @@ starting Docker Compose so Docker does not create `./data` owned by `root`:
 mkdir -p data && sudo chown -R 10001:10001 data
 docker compose up -d
 ```
+
+Prebuilt images are published to `ghcr.io/erca-labs/skrin:latest` (and signed
+Mac app releases to [GitHub Releases](https://github.com/erca-labs/skrin/releases/latest)).
+See the [Docker Compose guide](https://erca-labs.github.io/skrin/docs/setup/docker/)
+for a ready-to-use `compose.yaml`.
 
 `compose.yaml` exposes port `8080` for the web UI and `22000/tcp` + `22000/udp`
 for direct LAN or Tailscale Syncthing transfers.
@@ -123,8 +153,9 @@ volume so `app.key`, `skrin.sqlite`, and `.skrin-syncthing/` stay on local disk.
 files with the page's HTML already in `index.html`, so any static web server can
 serve it.
 
-Every merge pushes it as the image `skrin-site`. Windows sync and a public
-server image don't exist yet, so it asks search engines to leave it out.
+Every merge publishes `ghcr.io/erca-labs/skrin-site` and deploys GitHub Pages
+when `site/` changes. Windows sync does not exist yet, so the page asks search
+engines to leave it out.
 
 ## Checks
 
