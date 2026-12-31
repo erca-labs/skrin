@@ -38,6 +38,11 @@ jobs:
                   node-version: '22'
                   cache: npm
 
+            - name: Install Bun
+              uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.5.0
+
             - name: Install npm packages
               run: npm ci
 
@@ -47,28 +52,33 @@ jobs:
                   failed=""
                   run_check() {
                       name="$1"
-                      shift
-                      start="$(date +%s)"
+                      budget_ms="$2"
+                      shift 2
+                      start="$(date +%s%3N)"
                       echo "::group::$name"
                       "$@"
                       rc=$?
-                      dur=$(( $(date +%s) - start ))
+                      dur_ms=$(( $(date +%s%3N) - start ))
                       echo "::endgroup::"
-                      if [ "$rc" -eq 0 ]; then
-                          echo "PASS  $name (${dur}s)"
-                      else
-                          echo "FAIL  $name (${dur}s, exit $rc)"
+                      if [ "$rc" -ne 0 ]; then
+                          echo "FAIL  $name (${dur_ms}ms, exit $rc)"
                           failed="$failed\n  - $name (exit $rc)"
+                      elif [ "$dur_ms" -gt "$budget_ms" ]; then
+                          echo "FAIL  $name (${dur_ms}ms exceeded budget ${budget_ms}ms)"
+                          failed="$failed\n  - $name (${dur_ms}ms > ${budget_ms}ms budget)"
+                      else
+                          echo "PASS  $name (${dur_ms}ms / ${budget_ms}ms)"
                       fi
                   }
 
-                  run_check "Go format (gofmt)" scripts/check-gofmt.sh
-                  run_check "Go vet" go vet ./...
-                  # vp check runs with typeAware and typeCheck enabled (vite.config.ts).
-                  run_check "Frontend lint, format, and typecheck" npm run check
-                  run_check "Build frontend" npm run build
-                  run_check "Build Go binary" go build -o /tmp/skrin .
-                  run_check "Build agent binaries" sh scripts/build-agent.sh ci
+                  run_check "Go format (gofmt)" 5000 scripts/check-gofmt.sh
+                  run_check "Go vet" 30000 go vet ./...
+                  run_check "Frontend lint (bun lint)" 1000 bun lint --no-script --type-aware --max-warnings=0
+                  run_check "Frontend format (bun fmt)" 1000 bun fmt --no-script --check
+                  run_check "Frontend typecheck (bun check)" 5000 bun check --no-script
+                  run_check "Build frontend" 15000 npm run build
+                  run_check "Build Go binary" 15000 go build -o /tmp/skrin .
+                  run_check "Build agent binaries" 30000 sh scripts/build-agent.sh ci
 
                   if [ -n "$failed" ]; then
                       printf '\nFailed checks:%b\n' "$failed" >&2
@@ -90,11 +100,24 @@ jobs:
                   node-version: '22'
                   cache: npm
 
+            - name: Install Bun
+              uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.5.0
+
             - name: Install npm packages
               run: npm ci
 
             - name: Run frontend tests
-              run: npm test
+              run: |
+                  start="$(date +%s%3N)"
+                  bun test resources/js
+                  dur_ms=$(( $(date +%s%3N) - start ))
+                  echo "Frontend tests completed in ${dur_ms}ms (budget: 30000ms)"
+                  if [ "$dur_ms" -gt 30000 ]; then
+                      echo "Frontend tests exceeded 30000ms budget (${dur_ms}ms)" >&2
+                      exit 1
+                  fi
 
     go-tests:
         runs-on: ubuntu-latest
