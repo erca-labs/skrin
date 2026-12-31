@@ -2,12 +2,13 @@ name: CI
 
 on:
     pull_request:
+    merge_group:
     push:
         branches:
             - main
 
-# A new commit on a pull request cancels that branch's run. Runs on main get a group per
-# commit, so every merge keeps its own full run.
+# A new commit on a pull request cancels that branch's run. Runs on main and
+# merge_group get a group per commit, so every merge keeps its own full run.
 concurrency:
     group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -22,6 +23,8 @@ jobs:
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
+              with:
+                  filter: blob:none
 
             - name: Install Go
               uses: actions/setup-go@v5
