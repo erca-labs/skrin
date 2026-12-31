@@ -1,6 +1,6 @@
 # Single image and single container: the box command prepares /data, migrates,
 # supervises local Syncthing, and runs Skrin's web server and queue worker.
-FROM node:22.23-alpine AS frontend
+FROM node:26.15-alpine AS frontend
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
