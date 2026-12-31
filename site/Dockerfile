@@ -1,6 +1,6 @@
 # The landing page. Build it from the root of the repository, whose package.json it uses:
 # docker build --file site/Dockerfile .
-FROM node:22.23-alpine AS build
+FROM node:26.15-alpine AS build
 WORKDIR /src
 COPY package.json package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci
