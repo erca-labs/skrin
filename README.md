@@ -1,33 +1,10 @@
-<p align="center">
-  <img src="resources/images/brand/app-icon.svg" width="76" height="76" alt="Skrin icon" />
-</p>
+# Skrin
 
-<h1 align="center">skrin</h1>
+[![Skrin on a computer and phone, showing a Documents folder](docs/skrin.webp)](https://erca-labs.github.io/skrin/)
 
-<p align="center">
-  Calm, self-hosted personal and family file sync &amp; backup for Mac, browser, and phone.
-</p>
+Calm, self-hosted personal and family file sync and backup for Mac, browser, and phone.
 
-<p align="center">
-  <a href="https://erca-labs.github.io/skrin/">Website</a> ·
-  <a href="https://erca-labs.github.io/skrin/docs/introduction/">Docs</a> ·
-  <a href="https://github.com/erca-labs/skrin/releases/latest">Mac app</a> ·
-  <a href="https://github.com/erca-labs/skrin/pkgs/container/skrin">Container image</a> ·
-  <a href="LICENSE">AGPL-3.0</a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/erca-labs/skrin/actions/workflows/ci.yml">
-    <img src="https://github.com/erca-labs/skrin/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI" />
-  </a>
-</p>
-
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="site/src/pictures/desk-dark.webp" />
-    <img src="site/src/pictures/desk-light.webp" width="820" alt="Skrin web app showing a Documents folder" />
-  </picture>
-</p>
+[Website](https://erca-labs.github.io/skrin/) · [Docs](https://erca-labs.github.io/skrin/docs/introduction/) · [Download for Mac](https://github.com/erca-labs/skrin/releases/latest) · [Container image](https://github.com/erca-labs/skrin/pkgs/container/skrin) · [AGPL-3.0](LICENSE) · [![CI](https://github.com/erca-labs/skrin/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/erca-labs/skrin/actions/workflows/ci.yml)
 
 Plain folders on disk are the source of truth, synced between your Mac, browser, and phone over direct LAN or Tailscale. Built with **Laravel for Go**, **Inertia**, **React**, **TypeScript**, **Tailwind CSS v4**, and **SQLite**.
 
