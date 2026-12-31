@@ -396,7 +396,11 @@ func TestADecoderCannotUseMoreMemoryThanItsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := exec.Command(self, childArg, "png", src, "", "320", filepath.Join(dir, "out.jpg")).CombinedOutput()
-	if err == nil || !(bytes.Contains(out, []byte("out of memory")) || bytes.Contains(out, []byte("cannot allocate memory"))) {
+	// Under RLIMIT_DATA, Go's runtime can stop either with an OOM message or a SIGSEGV inside the GC.
+	oom := bytes.Contains(out, []byte("out of memory")) ||
+		bytes.Contains(out, []byte("cannot allocate memory")) ||
+		(bytes.Contains(out, []byte("SIGSEGV: segmentation violation")) && bytes.Contains(out, []byte("runtime.")))
+	if err == nil || !oom {
 		t.Fatalf("the decoder wasn't stopped: %v\n%.500s", err, out)
 	}
 }
