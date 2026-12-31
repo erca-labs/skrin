@@ -33,7 +33,7 @@ jobs:
             SKRIN_MAC_RELEASES: https://github.com/erca-labs/skrin/releases/latest/download
         steps:
             - name: Check out repository
-              uses: actions/checkout@v4
+              uses: actions/checkout@v7
 
             - name: Install Go
               uses: actions/setup-go@v5
