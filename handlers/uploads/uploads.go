@@ -73,6 +73,8 @@ func Create(r *web.Request) *web.Response {
 			return tusError(http.StatusInsufficientStorage, "Not enough free disk space on the server to store this file. Free up space and try again.")
 		case errors.Is(err, storage.ErrInvalidName), errors.Is(err, storage.ErrInvalidPath):
 			return tusError(http.StatusBadRequest, "Invalid filename or folder path.")
+		case errors.Is(err, storage.ErrNoFreeName):
+			return noFreeName()
 		default:
 			if res, ok := notDirectory(err); ok {
 				return res
@@ -245,8 +247,16 @@ func finalizeError(err error) *web.Response {
 	if errors.Is(err, storage.ErrInvalidPath) || errors.Is(err, storage.ErrInvalidName) {
 		return tusError(http.StatusBadRequest, "Invalid filename or folder path.")
 	}
+	if errors.Is(err, storage.ErrNoFreeName) {
+		return noFreeName()
+	}
 
 	return web.Fail(err)
+}
+
+// noFreeName isn't a 409, which the client reads as an offset mismatch.
+func noFreeName() *web.Response {
+	return tusError(http.StatusUnprocessableEntity, "There are too many files with this name here. Rename the file, then try again.")
 }
 
 func hasTusVersion(r *web.Request) bool {
