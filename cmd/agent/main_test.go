@@ -18,6 +18,13 @@ import (
 	"time"
 )
 
+// syncWithServer runs one check and returns the configuration after it.
+func syncWithServer(ctx context.Context, cfg *agentConfig, st *localSyncthing) (agentConfig, error) {
+	a := &agent{cfg: *cfg, st: st, state: &runtimeState{}}
+	err := a.check(ctx)
+	return a.cfg, err
+}
+
 func TestSyncWithServerRegistersSyncthingFoldersAndMapsPaths(t *testing.T) {
 	var addedDevice bool
 	var addedFolder bool
