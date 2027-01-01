@@ -836,6 +836,10 @@ func rescanInterval(current int) int {
 
 // EnsureFolder sets up a folder. A new one starts paused or not as given, and
 // one that Syncthing already has keeps its own state.
+//
+// A folder that moved is removed and added again. Syncthing's index belongs to
+// the old location: with it, the folder stops because its marker is missing, and
+// an empty new location would look as if every file had been deleted.
 func (s *localSyncthing) EnsureFolder(ctx context.Context, folderID, label, diskPath, serverDeviceID, role string, paused bool) error {
 	if err := os.MkdirAll(diskPath, 0o750); err != nil {
 		return err
@@ -864,7 +868,14 @@ func (s *localSyncthing) EnsureFolder(ctx context.Context, folderID, label, disk
 		} `json:"devices"`
 	}
 	existing.Paused = paused
-	if err := s.getJSON(ctx, "/rest/config/folders/"+url.PathEscape(folderID), &existing); err == nil {
+	folderURL := "/rest/config/folders/" + url.PathEscape(folderID)
+	err := s.getJSON(ctx, folderURL, &existing)
+	if err != nil && !isAgentNotFound(err) {
+		return err
+	}
+	moved := false
+	if err == nil {
+		moved = existing.Path != "" && filepath.Clean(existing.Path) != filepath.Clean(diskPath)
 		hasServer := false
 		for _, d := range existing.Devices {
 			if d.DeviceID == serverDeviceID {
@@ -900,7 +911,14 @@ func (s *localSyncthing) EnsureFolder(ctx context.Context, folderID, label, disk
 		},
 	}
 
-	return s.sendJSON(ctx, http.MethodPut, "/rest/config/folders/"+url.PathEscape(folderID), payload)
+	if moved {
+		// If adding it again fails, the next check does it.
+		if err := s.sendJSON(ctx, http.MethodDelete, folderURL, nil); err != nil && !isAgentNotFound(err) {
+			return err
+		}
+	}
+
+	return s.sendJSON(ctx, http.MethodPut, folderURL, payload)
 }
 
 // ScanUnwatched asks Syncthing to look for changes in a folder it can't watch,
