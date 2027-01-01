@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"html/template"
@@ -115,7 +117,30 @@ func (rs *runtimeState) snapshot() map[string]any {
 	}
 }
 
-func newPopoverHandler(state *runtimeState, actions folderActions) http.Handler {
+// Publish a fresh, user-only credential after binding the listener. Rename
+// replaces stale files without inheriting their permissions or following links.
+func writePopoverPassword(path string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".popover-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	password := rand.Text()
+	_, err = f.WriteString(password)
+	closeErr := f.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return "", err
+	}
+	return password, nil
+}
+
+func newPopoverHandler(state *runtimeState, actions folderActions, host, password string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -314,7 +339,24 @@ func newPopoverHandler(state *runtimeState, actions folderActions) http.Handler 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = popoverTpl.Execute(w, state.snapshot())
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		// Browsers can send cached Basic credentials automatically.
+		origins := r.Header.Values("Origin")
+		if r.Host != host || len(origins) > 1 || (len(origins) == 1 && origins[0] != "http://"+host) ||
+			(r.Method == http.MethodPost && r.Header.Get("X-Skrin-Request") != "1") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "skrin" || password == "" || subtle.ConstantTimeCompare([]byte(pass), []byte(password)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Skrin"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 var popoverTpl = template.Must(template.New("popover").Parse(`<!doctype html>
@@ -361,7 +403,7 @@ button.primary,a.primary{background:var(--primary);color:var(--pfg);border-color
 const btn = document.getElementById('toggle');
 const paused = {{if .paused}}true{{else}}false{{end}};
 btn.addEventListener('click', async () => {
-  await fetch('/api/pause', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ paused: !paused }) });
+  await fetch('/api/pause', { method: 'POST', headers: {'X-Skrin-Request':'1','Content-Type':'application/json'}, body: JSON.stringify({ paused: !paused }) });
   location.reload();
 });
 </script>

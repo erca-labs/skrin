@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -270,7 +271,7 @@ func cmdAddFolder(args []string) error {
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	popoverAddr := fs.String("listen", defaultPopoverAddr, "Local status popover address")
+	popoverAddr := fs.String("listen", defaultPopoverAddr, "Loopback status popover address")
 	stBin := fs.String("syncthing-bin", "", "Path to syncthing binary (defaults to PATH)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -281,6 +282,21 @@ func cmdRun(args []string) error {
 		return err
 	}
 
+	addr, err := net.ResolveTCPAddr("tcp", *popoverAddr)
+	if err != nil || !addr.IP.IsLoopback() {
+		return errors.New("listen address must be loopback")
+	}
+	listener, err := net.ListenTCP("tcp", addr)
+	if err != nil {
+		return err
+	}
+	defer listener.Close()
+	host := listener.Addr().String()
+	config, err := configPath()
+	if err != nil {
+		return err
+	}
+	passwordPath := filepath.Join(filepath.Dir(config), "popover-"+host+".password")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -521,20 +537,26 @@ func cmdRun(args []string) error {
 		},
 	}
 
+	password, err := writePopoverPassword(passwordPath)
+	if err != nil {
+		return err
+	}
+
 	popSrv := &http.Server{
-		Addr:    *popoverAddr,
-		Handler: newPopoverHandler(state, actions),
+		Handler: newPopoverHandler(state, actions, host, password),
 	}
 	go func() {
-		_ = popSrv.ListenAndServe()
+		_ = popSrv.Serve(listener)
 	}()
 	defer func() {
+		_ = os.Remove(passwordPath)
 		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 		defer cancel()
 		_ = popSrv.Shutdown(shutCtx)
 	}()
 
-	fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, *popoverAddr)
+	fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, host)
+	fmt.Printf("Status login: skrin (password in %s)\n", passwordPath)
 
 	refreshProgress := func(onlyFolder string) {
 		if st == nil || !st.Ping(ctx) {

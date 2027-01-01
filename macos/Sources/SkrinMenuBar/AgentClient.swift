@@ -353,11 +353,22 @@ final class AgentController: ObservableObject {
         }
     }
 
+    private func agentRequest(_ url: URL) throws -> URLRequest {
+        var request = URLRequest(url: url)
+        request.setValue("1", forHTTPHeaderField: "X-Skrin-Request")
+        let file = Self.configURL.deletingLastPathComponent()
+            .appendingPathComponent("popover-127.0.0.1:47190.password")
+        let password = try String(contentsOf: file, encoding: .utf8)
+        let credentials = Data("skrin:\(password)".utf8).base64EncodedString()
+        request.setValue("Basic \(credentials)", forHTTPHeaderField: "Authorization")
+        return request
+    }
+
     private func consumeEventsOnce() async {
         isPaired = FileManager.default.fileExists(atPath: Self.configURL.path)
-        var request = URLRequest(url: apiBase.appendingPathComponent("api/events"))
-        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
         do {
+            var request = try agentRequest(apiBase.appendingPathComponent("api/events"))
+            request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
             let (bytes, response) = try await eventSession.bytes(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 status = nil
@@ -386,10 +397,9 @@ final class AgentController: ObservableObject {
     func refreshStatus() async {
         isPaired = FileManager.default.fileExists(atPath: Self.configURL.path)
         let url = apiBase.appendingPathComponent("api/status")
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 3
-
         do {
+            var request = try agentRequest(url)
+            request.timeoutInterval = 3
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 status = nil
@@ -415,12 +425,11 @@ final class AgentController: ObservableObject {
         }
 
         let url = apiBase.appendingPathComponent("api/pause")
-        var request = URLRequest(url: url)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONEncoder().encode(["paused": !current.paused])
-
         do {
+            var request = try agentRequest(url)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONEncoder().encode(["paused": !current.paused])
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
                 errorMessage = "Could not change sync state."
@@ -596,7 +605,7 @@ final class AgentController: ObservableObject {
     func inspectFolder(path: String) async throws -> FolderInspection {
         var components = URLComponents(url: apiBase.appendingPathComponent("api/folders/inspect"), resolvingAgainstBaseURL: false)!
         components.queryItems = [URLQueryItem(name: "path", value: path)]
-        var request = URLRequest(url: components.url!)
+        var request = try agentRequest(components.url!)
         request.timeoutInterval = 5
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
@@ -642,13 +651,12 @@ final class AgentController: ObservableObject {
         errorMessage = nil
         defer { isBusy = false }
 
-        var request = URLRequest(url: apiBase.appendingPathComponent(endpoint))
-        request.httpMethod = "POST"
-        request.timeoutInterval = 15
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-
         do {
+            var request = try agentRequest(apiBase.appendingPathComponent(endpoint))
+            request.httpMethod = "POST"
+            request.timeoutInterval = 15
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try? JSONSerialization.data(withJSONObject: body)
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 errorMessage = fallbackError

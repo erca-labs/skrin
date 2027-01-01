@@ -155,9 +155,10 @@ func TestPopoverStatusAndPause(t *testing.T) {
 			pausedVal = p
 			return nil
 		},
-	})
+	}, "example.com", "test-password")
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.SetBasicAuth("skrin", "test-password")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK || !bytes.Contains(rec.Body.Bytes(), []byte("MacBook")) {
@@ -165,6 +166,9 @@ func TestPopoverStatusAndPause(t *testing.T) {
 	}
 
 	preq := httptest.NewRequest(http.MethodPost, "/api/pause", bytes.NewReader([]byte(`{"paused":true}`)))
+	preq.SetBasicAuth("skrin", "test-password")
+	preq.Header.Set("Origin", "http://example.com")
+	preq.Header.Set("X-Skrin-Request", "1")
 	prec := httptest.NewRecorder()
 	h.ServeHTTP(prec, preq)
 	if prec.Code != http.StatusOK || !pausedVal {
@@ -237,7 +241,7 @@ func TestSyncthingEventsAndSSEBroadcast(t *testing.T) {
 		folders:   []folderMapping{{ID: 1, Name: "Desktop", FolderID: "skrin-1", Path: "/Users/pat/Desktop"}},
 		progress:  map[string]folderProgress{"skrin-1": {State: "scanning", Progress: 10}},
 	}
-	srv := httptest.NewServer(newPopoverHandler(state, folderActions{}))
+	srv := httptest.NewServer(newPopoverHandler(state, folderActions{}, defaultPopoverAddr, "test-password"))
 	defer srv.Close()
 
 	ctx, cancel := context.WithCancel(t.Context())
@@ -247,6 +251,8 @@ func TestSyncthingEventsAndSSEBroadcast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	req.Host = defaultPopoverAddr
+	req.SetBasicAuth("skrin", "test-password")
 	res, err := http.DefaultClient.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -864,5 +870,65 @@ func TestCmdPairPersistsAddressesOptionsAndLegacyFallback(t *testing.T) {
 	}
 	if cfgLegacy.SyncOptions != (syncNetworkOptions{}) {
 		t.Fatalf("legacy fallback SyncOptions = %+v, want all false", cfgLegacy.SyncOptions)
+	}
+}
+
+func TestPopoverAccess(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "password")
+	old, err := writePopoverPassword(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, err := writePopoverPassword(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatalf("expected private password file: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != password || old == password {
+		t.Fatal("expected fresh password")
+	}
+
+	h := newPopoverHandler(&runtimeState{}, folderActions{
+		OnDelete: func(id int64) error { t.Fatal("unexpected delete"); return nil },
+	}, defaultPopoverAddr, password)
+	for _, path := range []string{"/", "/api/status", "/api/events", "/api/folders/inspect", "/api/pause", "/api/folders/map", "/api/folders/create", "/api/folders/unmap", "/api/folders/delete"} {
+		method := "POST"
+		switch path {
+		case "/", "/api/status", "/api/events", "/api/folders/inspect":
+			method = "GET"
+		}
+		for _, pass := range []string{"", old} {
+			req := httptest.NewRequest(method, "http://"+defaultPopoverAddr+path, nil)
+			req.Header.Set("X-Skrin-Request", "1")
+			if pass != "" {
+				req.SetBasicAuth("skrin", pass)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Errorf("%s: got %d", path, rec.Code)
+			}
+		}
+	}
+	for _, tc := range []struct{ host, origin, header string }{
+		{defaultPopoverAddr, "http://example.org", "1"},
+		{"example.org", "http://example.org", "1"},
+		{defaultPopoverAddr, "", ""},
+	} {
+		req := httptest.NewRequest("POST", "http://"+tc.host+"/api/folders/delete", strings.NewReader(`{"id":1}`))
+		req.SetBasicAuth("skrin", password)
+		req.Header.Set("X-Skrin-Request", tc.header)
+		if tc.origin != "" {
+			req.Header.Set("Origin", tc.origin)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusForbidden {
+			t.Errorf("%+v: got %d", tc, rec.Code)
+		}
 	}
 }
