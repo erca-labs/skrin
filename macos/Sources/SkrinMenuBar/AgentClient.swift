@@ -496,8 +496,7 @@ final class AgentController: ObservableObject {
         }
 
         // Also after a failed pairing: a Mac that was paired before goes on syncing as it did.
-        isPairingNow = false
-        startAgentIfNeeded()
+        startAgent()
         try? await Task.sleep(nanoseconds: 1_000_000_000)
         await refreshStatus()
     }
@@ -521,6 +520,10 @@ final class AgentController: ObservableObject {
 
     func startAgentIfNeeded() {
         guard !isPairingNow else { return }
+        startAgent()
+    }
+
+    private func startAgent() {
         if let existing = agentProcess, existing.isRunning {
             return
         }

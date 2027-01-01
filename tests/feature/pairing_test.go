@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 
+	"go.laravel.com/db"
 	"go.laravel.com/laraveltest"
 
 	"app/internal/engine"
@@ -546,4 +547,20 @@ func TestPairingAMacThatBelongsToSomeoneElseIsRefused(t *testing.T) {
 	alex.Delete("/devices/" + itoa(alexDevice)).AssertRedirect("/devices")
 	api.Do(agentRequest(t, api, http.MethodPost, "/api/pair", "", pair)).AssertStatus(http.StatusCreated)
 	api.Do(agentRequest(t, api, http.MethodGet, "/api/agent/status", alexToken, nil)).AssertStatus(http.StatusUnauthorized)
+}
+
+func TestAFailedRepairingKeepsTheOldToken(t *testing.T) {
+	owner := peopleClient(t, t.TempDir(), nil)
+	setupOwner(t, owner)
+	api := owner.NewBrowser()
+	_, token := pairTestDevice(t, owner, owner, "Pat MacBook", "PAT-MAC-1")
+	code := owner.Post("/devices/pairings", url.Values{}).Prop[string]("pairingCode")
+
+	if _, err := db.Unprepared(owner.Context(), `create trigger refuse_used before update of used_at on pairing_tokens begin select raise(abort, 'disk full'); end`); err != nil {
+		t.Fatal(err)
+	}
+	pair := map[string]string{"code": code, "engine_device_id": "PAT-MAC-1"}
+	res := api.Do(agentRequest(t, api, http.MethodPost, "/api/pair", "", pair))
+	res.AssertStatus(http.StatusInternalServerError)
+	api.Do(agentRequest(t, api, http.MethodGet, "/api/agent/status", token, nil)).AssertOK()
 }
