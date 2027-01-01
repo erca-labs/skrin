@@ -28,6 +28,7 @@ const status: ServerStatus = {
     devices: [],
     messages: { on: false, last_delivery: null },
 };
+const update = { state: 'unreleased' as const, latest: '', url: '', checked_at: null };
 const noMessages = { enabled: false, format: 'ntfy' as const, host: '', has_address: false };
 
 const oidc = {
@@ -74,7 +75,8 @@ test('renders callback URL and saved secret notice', () => {
                 scopes: 'openid profile email',
                 allow_signup: true,
             }}
-            version="06988d8ee6"
+            version="0.3.8"
+            update={update}
         />,
     );
 
@@ -90,12 +92,12 @@ test('renders callback URL and saved secret notice', () => {
     expect(screen.getByText(/Currently loaded from environment variables/)).toBeInTheDocument();
     expect(screen.getByText('Saved, encrypted. Leave blank to keep it.')).toBeInTheDocument();
     expect(within(section('Single sign-on')).getByRole('button', { name: 'Save settings' })).toBeInTheDocument();
-    expect(screen.getByText('Version 06988d8ee6')).toBeInTheDocument();
+    expect(screen.getByText('0.3.8')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled();
 });
 
 test('asks for provider details only when single sign-on is on', () => {
-    render(<Server status={status} messages={noMessages} oidc={oidc} version="dev" />);
+    render(<Server status={status} messages={noMessages} oidc={oidc} version="dev" update={update} />);
     expect(section('Single sign-on')).toHaveTextContent('Off');
     fireEvent.click(screen.getByText('Single sign-on'));
 
@@ -111,7 +113,15 @@ test('shows a rejected field even when it would be hidden', () => {
     router.put.mockImplementationOnce((_url, _data, options) =>
         options.onError({ token_url: 'Enter a valid http:// or https:// URL.' }),
     );
-    render(<Server status={status} messages={noMessages} oidc={{ ...oidc, token_url: 'nope' }} version="dev" />);
+    render(
+        <Server
+            status={status}
+            messages={noMessages}
+            oidc={{ ...oidc, token_url: 'nope' }}
+            version="dev"
+            update={update}
+        />,
+    );
     fireEvent.click(screen.getByText('Single sign-on'));
     fireEvent.click(within(section('Single sign-on')).getByRole('button', { name: 'Save settings' }));
 
@@ -131,6 +141,7 @@ test('messages stay closed, show only the saved host, and send a test to the typ
             status={status}
             oidc={oidc}
             version="development"
+            update={update}
             messages={{ enabled: true, format: 'ntfy', host: 'ntfy.home.lan', has_address: true }}
         />,
     );
@@ -156,7 +167,7 @@ test('messages stay closed, show only the saved host, and send a test to the typ
 });
 
 test('messages are off without an address, and the test needs one', () => {
-    render(<Server status={status} messages={noMessages} oidc={oidc} version="development" />);
+    render(<Server status={status} messages={noMessages} oidc={oidc} version="development" update={update} />);
     expect(section('Messages')).toHaveTextContent('Off');
     expect(screen.getByRole('button', { name: 'Send a test message' })).toBeDisabled();
 });
@@ -178,6 +189,7 @@ test("says without opening Messages that the last one wasn't delivered", () => {
             messages={{ enabled: true, format: 'ntfy', host: 'ntfy.home.lan', has_address: true }}
             oidc={oidc}
             version="development"
+            update={update}
         />,
     );
     const messages = section('Messages');
