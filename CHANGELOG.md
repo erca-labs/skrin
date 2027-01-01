@@ -4,7 +4,7 @@ What's new in the Skrin server, the container image `ghcr.io/erca-labs/skrin`. T
 
 ## Unreleased
 
-- **Admin → Server** shows which version is running and whether there is a newer one. Skrin asks GitHub once a day, and sends nothing about your server. Turn it off with `SKRIN_UPDATE_CHECKS=false`.
+- **Admin → Server** shows which version is running and whether there is a newer one, and the sidebar hints at it. Skrin asks GitHub once a day, and sends nothing about your server. Turn it off with `SKRIN_UPDATE_CHECKS=false`.
 - The server and the Mac app now have separate version numbers and changelogs.
 
 ## 0.3.8 (2027-01-01)
