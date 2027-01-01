@@ -137,15 +137,16 @@ func TestSyncthingSupervisorRestartsOnExitRedactsLogsAndStopsCleanly(t *testing.
 
 	// Start 1 crashes immediately; start 2+ stay alive until SIGINT (clean stop).
 	script := writeFakeSyncthingScript(t, tmp, startsFile, stoppedDir, `
+count=$(($(cat "$STARTS_FILE" 2>/dev/null | wc -l) + 1))
+# Before the start is reported, since the test may stop it right after that.
+trap 'touch "$STOPPED_DIR/stopped-$count"; exit 0' INT TERM
 echo "$$" >> "$STARTS_FILE"
-count=$(wc -l < "$STARTS_FILE" | tr -d ' ')
 echo "[ABCDE] 2026/04/01 12:00:00 INFO: routine startup message run=$count"
 echo "[ABCDE] 2026/04/01 12:00:00 WARNING: run=$count args=$*"
 echo "ERROR: stderr diagnostic run=$count key=`+secretKey+`" >&2
 if [ "$count" -eq 1 ]; then
 	exit 1
 fi
-trap 'touch "$STOPPED_DIR/stopped-$count"; exit 0' INT TERM
 while :; do
 	sleep 0.05
 done
