@@ -41,6 +41,16 @@ name is Swedish (*skrin* — keepsake box).
   sections together; the pictures are real screenshots of the app.
 - `tests/feature/` — Go HTTP feature tests using `tests.New(t)`.
 
+## Releases
+
+The server and the Mac app have separate versions. Add a line that users understand
+under *Unreleased* in `CHANGELOG.md` (server) or `macos/CHANGELOG.md` (Mac app) for
+every change they can notice.
+
+- Server: a `v*` tag publishes the container and a GitHub release (`release.yml`).
+- Mac app: a `mac-v*` tag builds, signs and publishes the app (`mac.yml`).
+- Before tagging, give *Unreleased* the version number and date. The tag fails without it.
+
 ## Commands
 
 - Go tests: `go test ./...`

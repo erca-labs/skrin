@@ -112,9 +112,21 @@ export const operationPages: DocPage[] = [
         navTitle: 'Upgrades',
         title: 'Upgrades',
         description: 'Upgrade Skrin safely with automatic SQLite migrations and zero-downtime handover.',
-        keywords: ['upgrade', 'update', 'migrate', 'migrations', 'zero downtime', 'handover', 'docker pull'],
+        keywords: [
+            'upgrade',
+            'update',
+            'version',
+            'changelog',
+            'SKRIN_UPDATE_CHECKS',
+            'migrate',
+            'migrations',
+            'zero downtime',
+            'handover',
+            'docker pull',
+        ],
         headings: [
             { id: 'docker-upgrade', title: 'Upgrading with Docker Compose', level: 2 },
+            { id: 'new-versions', title: 'Finding out about new versions', level: 2 },
             { id: 'how-handover-works', title: 'Automatic migrations & handover', level: 2 },
         ],
         content: (
@@ -128,6 +140,19 @@ docker compose pull && docker compose up -d`}</DocCode>
                 <p>If you build the image locally from the repository instead:</p>
                 <DocCode label="Terminal">{`git pull
 docker compose up -d --build`}</DocCode>
+
+                <DocHeading id="new-versions">Finding out about new versions</DocHeading>
+                <p>
+                    <strong>Admin → Server</strong> shows which version is running and whether there is a newer one,
+                    with a link to what&apos;s new. Skrin asks GitHub&apos;s public list of releases once a day, or
+                    again after an hour if it got no answer, and sends nothing about your server. It never updates
+                    itself. Set <code>SKRIN_UPDATE_CHECKS=false</code> to turn the check off.
+                </p>
+                <p>
+                    The server and the Mac app have separate version numbers, so they don&apos;t need to match. Read the{' '}
+                    <a href="https://github.com/erca-labs/skrin/blob/main/CHANGELOG.md">server&apos;s changelog</a> or{' '}
+                    <a href="https://github.com/erca-labs/skrin/blob/main/macos/CHANGELOG.md">the Mac app&apos;s</a>.
+                </p>
 
                 <DocHeading id="how-handover-works">Automatic migrations &amp; handover</DocHeading>
                 <p>
@@ -230,6 +255,11 @@ docker compose up -d --build`}</DocCode>
                             <code key="ac">alerts:check</code>,
                             'Every minute',
                             'Checks server health rules and delivers pending owner webhook/ntfy notifications.',
+                        ],
+                        [
+                            <code key="uc">updates:check [--daily]</code>,
+                            'Every hour (--daily)',
+                            'Asks GitHub for the newest server release, with --daily only when the last answer is a day old.',
                         ],
                         [
                             <code key="tp">trash:purge</code>,

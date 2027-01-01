@@ -37,7 +37,8 @@ func TestOwnerCanConfigureOIDCInUIAndMembersAreForbidden(t *testing.T) {
 		AssertProp("oidc.source", "none").
 		AssertProp("oidc.enabled", false).
 		AssertProp("oidc.has_secret", false).
-		AssertProp("version", "development")
+		AssertProp("version", "development").
+		AssertProp("update.state", "unreleased")
 
 	// Test live discovery endpoint.
 	owner.PostJSON("/settings/oidc/test", map[string]any{

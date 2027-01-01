@@ -31,8 +31,8 @@ mkdir -p data && sudo chown -R 10001:10001 data
 docker compose up -d
 ```
 
-Each release publishes an image to `ghcr.io/erca-labs/skrin:latest` (and signed
-Mac app releases to [GitHub Releases](https://github.com/erca-labs/skrin/releases/latest)).
+Each server release publishes an image to `ghcr.io/erca-labs/skrin:latest`. The Mac app
+has its own versions, in [GitHub Releases](https://github.com/erca-labs/skrin/releases/latest).
 See the [Docker Compose guide](https://erca-labs.github.io/skrin/docs/setup/docker/)
 for a ready-to-use `compose.yaml`.
 
@@ -61,6 +61,12 @@ docker compose pull && docker compose up -d
 # or if building locally:
 docker compose up -d --build
 ```
+
+**Admin → Server** shows which version is running and whether there is a newer one. Skrin
+asks GitHub for that once a day, or again after an hour if it got no answer, and sends
+nothing about your server. It never updates itself.
+Set `SKRIN_UPDATE_CHECKS=false` to turn the check off. The [changelog](CHANGELOG.md) says
+what's new.
 
 ### Locked out
 

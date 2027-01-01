@@ -34,6 +34,8 @@ type Services struct {
 	SyncConfigured bool
 	// DatabaseBackups is true when Skrin makes a backup of its database every day.
 	DatabaseBackups bool
+	// UpdateChecks is true when Skrin asks GitHub for a newer release every day.
+	UpdateChecks bool
 	// MacReleases is the address that publishes the Mac app, or empty.
 	MacReleases string
 
@@ -100,6 +102,7 @@ func New(env *config.Env, _ *laravel.App) Services {
 		AppURL:          env.String("APP_URL", ""),
 		SyncConfigured:  env.String("SKRIN_SYNCTHING_BIN", "") != "" || env.String("SKRIN_SYNCTHING_API_KEY", "") != "",
 		DatabaseBackups: env.Bool("SKRIN_DATABASE_BACKUPS", true),
+		UpdateChecks:    env.Bool("SKRIN_UPDATE_CHECKS", true),
 		MacReleases:     strings.TrimRight(env.String("SKRIN_MAC_RELEASES", ""), "/"),
 		sync:            &syncReconcileState{},
 	}

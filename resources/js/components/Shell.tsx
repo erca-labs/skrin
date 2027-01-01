@@ -47,6 +47,8 @@ export interface ShellProps {
     folders?: SidebarFolder[];
     /** The folder that's open, if any. */
     activeFolder?: number;
+    /** There is a newer Skrin. Shown by Admin, which says more about it. */
+    updateAvailable?: boolean;
     action?: ReactNode;
     /** Path of the page that's opening, while a placeholder covers the current one. */
     opening?: string;
@@ -93,6 +95,18 @@ function SidebarLink({
     );
 }
 
+/** Beside Admin when there is a newer Skrin. */
+function UpdateHint() {
+    return (
+        <>
+            <span aria-hidden="true" className="ml-auto text-code font-medium text-primary">
+                Update
+            </span>
+            <span className="sr-only">, update available</span>
+        </>
+    );
+}
+
 const sidebarIcon = 'size-4.5 text-muted-foreground';
 
 export function Shell({
@@ -101,11 +115,13 @@ export function Shell({
     user,
     folders = [],
     activeFolder,
+    updateAvailable = false,
     action,
     opening,
     contentRef,
 }: ShellProps) {
     const accountItems = user?.role === 'owner' ? [adminItem, accountItem] : [accountItem];
+    const showUpdate = updateAvailable && user?.role === 'owner';
     const [actionSlot, setActionSlot] = useState<HTMLElement | null>(null);
     const [barSlot, setBarSlot] = useState<HTMLElement | null>(null);
 
@@ -121,8 +137,15 @@ export function Shell({
                     {user && (
                         <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                                <Button variant="icon" aria-label="Account" className="-mr-2 size-11 [&_svg]:size-6">
+                                <Button
+                                    variant="icon"
+                                    aria-label={showUpdate ? 'Account, update available' : 'Account'}
+                                    className="relative -mr-2 size-11 [&_svg]:size-6"
+                                >
                                     <CircleUserRoundIcon aria-hidden="true" />
+                                    {showUpdate && (
+                                        <span className="absolute top-2 right-2 size-2.5 rounded-full border-2 border-card bg-primary" />
+                                    )}
                                 </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent>
@@ -137,6 +160,7 @@ export function Shell({
                                             >
                                                 <Icon aria-hidden="true" />
                                                 {item.label}
+                                                {showUpdate && item.key === 'admin' && <UpdateHint />}
                                             </Link>
                                         </DropdownMenuItem>
                                     );
@@ -212,6 +236,7 @@ export function Shell({
                                     href={item.href}
                                     active={active === item.key}
                                     icon={<item.icon aria-hidden="true" className={sidebarIcon} />}
+                                    extra={showUpdate && item.key === 'admin' && <UpdateHint />}
                                 >
                                     {item.label}
                                 </SidebarLink>

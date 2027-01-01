@@ -1,5 +1,5 @@
 // Package settings serves the Server tab under Admin: how the server is doing,
-// the owner's messages, and single sign-on.
+// its version, the owner's messages, and single sign-on.
 package settings
 
 import (
@@ -19,6 +19,7 @@ import (
 	"app/models"
 	"app/services"
 	appSettings "app/settings"
+	"app/updates"
 )
 
 type oidcForm struct {
@@ -62,7 +63,8 @@ func Show(r *web.Request) *web.Response {
 	current := models.CurrentUser(r)
 	svc := services.From(r)
 
-	status, err := health.Load(r, svc, current.ID, time.Now())
+	now := time.Now()
+	status, err := health.Load(r, svc, current.ID, now)
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -75,12 +77,18 @@ func Show(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	update, err := updates.Load(r, svc.UpdateChecks, now)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	return inertia.Render("Server", inertia.Props{
 		"user":     current,
 		"status":   status,
 		"oidc":     view,
 		"messages": hook.View(),
-		"version":  version.Current,
+		"version":  version.Label(),
+		"update":   update,
 	})
 }
 
