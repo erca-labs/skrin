@@ -368,6 +368,10 @@ func (a *agent) unmapFolder(ctx context.Context, id int64) error {
 func (a *agent) deleteFolder(ctx context.Context, id int64) error {
 	a.mu.Lock()
 	server, token := a.cfg.Server, a.cfg.DeviceToken
+	folderID := ""
+	if idx := a.folderIndexLocked(id); idx >= 0 {
+		folderID = a.cfg.Folders[idx].FolderID
+	}
 	a.mu.Unlock()
 
 	if err := deleteRemoteFolder(ctx, server, token, id); err != nil {
@@ -378,14 +382,13 @@ func (a *agent) deleteFolder(ctx context.Context, id int64) error {
 	defer a.mu.Unlock()
 
 	a.listChanges++
+	if a.st != nil && folderID != "" && a.st.Ping(ctx) {
+		if err := a.st.RemoveFolder(ctx, folderID); err != nil {
+			return err
+		}
+	}
 	// A check may have dropped the folder already.
 	if idx := a.folderIndexLocked(id); idx >= 0 {
-		folderID := a.cfg.Folders[idx].FolderID
-		if a.st != nil && folderID != "" && a.st.Ping(ctx) {
-			if err := a.st.RemoveFolder(ctx, folderID); err != nil {
-				return err
-			}
-		}
 		a.cfg.Folders = append(a.cfg.Folders[:idx:idx], a.cfg.Folders[idx+1:]...)
 	}
 	if err := saveConfig(a.cfg); err != nil {

@@ -211,3 +211,50 @@ func TestCreatedFolderIsNotListedTwice(t *testing.T) {
 		t.Fatalf("folders = %+v, want the new one once at %s", got, path)
 	}
 }
+
+// A check can drop the folder before the delete has its reply, and fail to
+// remove it from Syncthing. The delete still removes it there.
+func TestDeletedFolderLeavesSyncthingWhenACheckFailedTo(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	removals := 0
+	syncthing := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/rest/system/ping":
+		case r.Method == http.MethodDelete && r.URL.Path == "/rest/config/folders/skrin-1":
+			removals++
+			if removals == 1 {
+				w.WriteHeader(http.StatusInternalServerError)
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer syncthing.Close()
+
+	var a *agent
+	skrin := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/agent/status":
+			_, _ = w.Write([]byte(`{"folders":[]}`))
+		case r.Method == http.MethodDelete:
+			if err := a.check(r.Context()); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer skrin.Close()
+
+	a = &agent{
+		cfg:   agentConfig{Server: skrin.URL, Folders: []folderMapping{{ID: 1, FolderID: "skrin-1", Path: t.TempDir()}}},
+		st:    newLocalSyncthing(t.TempDir(), syncthing.URL, "key"),
+		state: &runtimeState{},
+	}
+	if err := a.deleteFolder(t.Context(), 1); err != nil {
+		t.Fatal(err)
+	}
+	if removals != 2 || len(a.folders()) != 0 {
+		t.Fatalf("removals = %d, folders = %+v; want a second removal and no folders", removals, a.folders())
+	}
+}
