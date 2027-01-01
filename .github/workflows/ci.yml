@@ -31,6 +31,23 @@ jobs:
               uses: actions/setup-go@v5
               with:
                   go-version-file: go.mod
+                  cache: false
+
+            # This job has its own Go cache, since the one that setup-go shares between jobs may come from go-tests,
+            # without the agent builds. New dependencies start from the newest older cache, which keeps them within the
+            # time budgets in the merge queue and on main too.
+            - name: Restore Go cache
+              id: go-cache
+              uses: actions/cache/restore@v4
+              with:
+                  # setup-go's paths, in its order, so that the last restore key can match its caches.
+                  path: |
+                      /home/runner/go/pkg/mod
+                      /home/runner/.cache/go-build
+                  key: go-checks-${{ runner.os }}-${{ hashFiles('go.mod', 'go.sum') }}
+                  restore-keys: |
+                      go-checks-${{ runner.os }}-
+                      setup-go-${{ runner.os }}-x64-
 
             - name: Install Node.js
               uses: actions/setup-node@v4
@@ -47,6 +64,7 @@ jobs:
               run: npm ci
 
             - name: Run all small checks
+              id: checks
               run: |
                   set +e
                   failed=""
@@ -79,11 +97,24 @@ jobs:
                   run_check "Build frontend" 15000 npm run build
                   run_check "Build Go binary" 15000 go build -o /tmp/skrin .
                   run_check "Build agent binaries" 30000 sh scripts/build-agent.sh ci
+                  # Going over the budget still counts here, since everything was built.
+                  if [ "$rc" -eq 0 ]; then echo "agents_built=true" >> "$GITHUB_OUTPUT"; fi
 
                   if [ -n "$failed" ]; then
                       printf '\nFailed checks:%b\n' "$failed" >&2
                       exit 1
                   fi
+
+            # Also after a check failed. A run that went over a budget would otherwise leave the next one just as slow.
+            # But not without the agent builds, since a saved cache is never replaced.
+            - name: Save Go cache
+              if: ${{ !cancelled() && steps.checks.outputs.agents_built == 'true' && steps.go-cache.outputs.cache-hit != 'true' }}
+              uses: actions/cache/save@v4
+              with:
+                  path: |
+                      /home/runner/go/pkg/mod
+                      /home/runner/.cache/go-build
+                  key: ${{ steps.go-cache.outputs.cache-primary-key }}
 
     frontend-tests:
         runs-on: ubuntu-latest
