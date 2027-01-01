@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 
@@ -16,6 +17,10 @@ import (
 
 func TestFinalizeRejectsExhaustedNamesAndKeepsUpload(t *testing.T) {
 	store, root := newFolderStore(t)
+	up, err := store.Create(1, 1, root, "", "note.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for i := 1; i < 1000; i++ {
 		name := "note.txt"
 		if i > 1 {
@@ -26,15 +31,11 @@ func TestFinalizeRejectsExhaustedNamesAndKeepsUpload(t *testing.T) {
 		}
 	}
 
-	up, err := store.Create(1, 1, root, "", "note.txt", 0)
-	if err != nil {
-		t.Fatal(err)
-	}
 	if rel, err := store.FinalizeWith(up, root, func() error {
 		t.Error("commit ran without an available filename")
 		return nil
-	}); err == nil || rel != "" {
-		t.Fatalf("FinalizeWith = (%q, %v), want a filename collision error", rel, err)
+	}); !errors.Is(err, storage.ErrNoFreeName) || rel != "" {
+		t.Fatalf("FinalizeWith = (%q, %v), want ErrNoFreeName", rel, err)
 	}
 	if got, err := os.ReadFile(filepath.Join(root, "note.txt")); err != nil || string(got) != "existing" {
 		t.Fatalf("existing file = (%q, %v), want unchanged content", got, err)
@@ -240,5 +241,72 @@ func TestFolderUploadNameClashes(t *testing.T) {
 	}
 	if _, err := store.Finalize(up, root); !errors.As(err, &notDir) || notDir.Path != "Letters/Old" {
 		t.Fatalf("Finalize under a file err = %v, want NotDirectoryError for Letters/Old", err)
+	}
+}
+
+func TestFinalizeShortensLongNamesToFitASuffix(t *testing.T) {
+	for name, want := range map[string]string{
+		strings.Repeat("a", 251) + ".txt": strings.Repeat("a", 247) + " (2).txt",
+		strings.Repeat("å", 124) + ".jpg": strings.Repeat("å", 123) + " (2).jpg",
+	} {
+		store, root := newFolderStore(t)
+		for i, wantName := range []string{name, want} {
+			up, err := store.Create(1, 1, root, "Trips", name, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if rel, err := store.Finalize(up, root); err != nil || rel != "Trips/"+wantName {
+				t.Fatalf("upload %d = %q, %v; want %q", i+1, rel, err, wantName)
+			}
+		}
+	}
+}
+
+func TestCreateRefusesAnUploadWithNoFreeName(t *testing.T) {
+	store, root := newFolderStore(t)
+	for i := 1; i < 1000; i++ {
+		name := "note.txt"
+		if i > 1 {
+			name = fmt.Sprintf("note (%d).txt", i)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte("existing"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := store.Create(1, 1, root, "", "note.txt", 10); !errors.Is(err, storage.ErrNoFreeName) {
+		t.Fatalf("Create = %v, want ErrNoFreeName", err)
+	}
+	if count, _, err := store.Unfinished(); err != nil || count != 0 {
+		t.Fatalf("Unfinished = %d, %v, want nothing staged", count, err)
+	}
+}
+
+func TestFailedCommitKeepsTheUploadAndExistingFiles(t *testing.T) {
+	store, root := newFolderStore(t)
+	if err := os.WriteFile(filepath.Join(root, "note.txt"), []byte("existing"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	up, err := store.Create(1, 1, root, "", "note.txt", 3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if up, err = store.Append(up.ID, 0, strings.NewReader("new")); err != nil {
+		t.Fatal(err)
+	}
+	failed := errors.New("no database")
+	if _, err := store.FinalizeWith(up, root, func() error { return failed }); !errors.Is(err, failed) {
+		t.Fatalf("FinalizeWith = %v, want the commit's error", err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "note (2).txt")); !os.IsNotExist(err) {
+		t.Fatalf("the published copy wasn't rolled back: %v", err)
+	}
+	rel, err := store.Finalize(up, root)
+	if err != nil || rel != "note (2).txt" {
+		t.Fatalf("retry = %q, %v", rel, err)
+	}
+	for name, want := range map[string]string{"note.txt": "existing", rel: "new"} {
+		if got, err := os.ReadFile(filepath.Join(root, name)); err != nil || string(got) != want {
+			t.Fatalf("%s = %q, %v", name, got, err)
+		}
 	}
 }

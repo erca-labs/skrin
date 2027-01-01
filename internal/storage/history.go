@@ -175,20 +175,30 @@ func (b *Box) RestoreVersion(folderRoot, versionRel string) (string, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
 		return "", err
 	}
-	if _, err := os.Lstat(dst); err == nil {
-		dstRel = nextAvailableName(folderRoot, dstRel)
-		dst, err = b.Resolve(folderRoot, dstRel)
-		if err != nil {
-			return "", err
-		}
-	}
-
-	if err := os.WriteFile(dst, data, 0o640); err != nil {
+	dst, err = TakeName(dst, restoredSuffix, func(candidate string) error {
+		return writeNewFile(candidate, data)
+	})
+	if err != nil {
 		return "", err
 	}
+	dstRel = path.Join(path.Dir(dstRel), filepath.Base(dst))
 	b.InvalidateSize(dst)
 
 	return dstRel, nil
+}
+
+// writeNewFile writes data to a file that must not exist yet.
+func writeNewFile(name string, data []byte) error {
+	f, err := os.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o640)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(data)
+	if err = errors.Join(err, f.Close()); err != nil {
+		_ = os.Remove(name)
+	}
+
+	return err
 }
 
 // ListConflicts scans folderRoot (excluding .stversions and .stfolder) for Syncthing conflict copies.
@@ -309,21 +319,15 @@ func (b *Box) ResolveConflict(folderRoot, conflictRel, choice string) (trashedKe
 		return key, origRel, name, size, nil
 
 	case ConflictKeepBoth:
-		ext := path.Ext(origRel)
-		stem := strings.TrimSuffix(origRel, ext)
-		nice := stem + " (conflict copy " + label + ")" + ext
+		nice := path.Join(path.Dir(origRel), withSuffix(path.Base(origRel), " (conflict copy "+label+")"))
 		dst, err := b.Resolve(folderRoot, nice)
 		if err != nil {
 			return "", "", "", 0, err
 		}
-		if _, err := os.Lstat(dst); err == nil {
-			nice = nextAvailableName(folderRoot, nice)
-			dst, err = b.Resolve(folderRoot, nice)
-			if err != nil {
-				return "", "", "", 0, err
-			}
-		}
-		if err := os.Rename(conflictAbs, dst); err != nil {
+		dst, err = TakeName(dst, restoredSuffix, func(candidate string) error {
+			return MoveNoReplace(conflictAbs, candidate)
+		})
+		if err != nil {
 			return "", "", "", 0, err
 		}
 		b.InvalidateSize(conflictAbs, dst)
