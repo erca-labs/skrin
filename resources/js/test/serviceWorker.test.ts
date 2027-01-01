@@ -1,0 +1,127 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const source = readFileSync(join(process.cwd(), 'public/sw.js'), 'utf8');
+const origin = 'https://skrin.test';
+
+/** Starts public/sw.js with a network that answers when the test says so. */
+function startServiceWorker() {
+    const listeners = new Map<string, (event: unknown) => void>();
+    const requests: { resolve: (body: string) => void; reject: () => void }[] = [];
+    const network = vi.fn(
+        () =>
+            new Promise((resolve, reject) => {
+                requests.push({ resolve, reject: () => reject(new TypeError('Load failed')) });
+            }),
+    );
+    const scope = {
+        location: { origin },
+        addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
+    };
+    const caches = { match: async (url: string) => url };
+    // eslint-disable-next-line no-new-func, typescript/no-implied-eval -- A service worker is a script, not a module.
+    new Function('self', 'caches', 'fetch', source)(scope, caches, network);
+
+    const send = (path: string, { mode = 'navigate', headers = {} } = {}) => {
+        let response: Promise<unknown> | undefined;
+        listeners.get('fetch')?.({
+            request: { url: origin + path, method: 'GET', mode, headers: new Headers(headers) },
+            respondWith: (answer: Promise<unknown>) => {
+                response = answer;
+            },
+            waitUntil: () => undefined,
+        });
+
+        return response;
+    };
+
+    return {
+        requests,
+        open: (path: string) => send(path),
+        waitForPage: (path: string) => send(path, { mode: 'cors', headers: { 'X-Skrin-Opening': '1' } }),
+    };
+}
+
+/** What a promise has come to so far. */
+async function soFar(promise: Promise<unknown> | undefined) {
+    await vi.advanceTimersByTimeAsync(0);
+
+    return Promise.race([promise, Promise.resolve('waiting')]);
+}
+
+describe('service worker', () => {
+    beforeEach(() => {
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
+    it('opens a page that arrives soon without the opening page', async () => {
+        const worker = startServiceWorker();
+        const response = worker.open('/');
+        await vi.advanceTimersByTimeAsync(300);
+        worker.requests[0].resolve('home');
+
+        expect(await response).toBe('home');
+    });
+
+    it('shows the opening page for a slow one, and hands it over without a second request', async () => {
+        const worker = startServiceWorker();
+        const response = worker.open('/');
+        await vi.advanceTimersByTimeAsync(400);
+        expect(await response).toBe('/opening.html');
+
+        const arrival = worker.waitForPage('/');
+        expect(await soFar(arrival)).toBe('waiting');
+        worker.requests[0].resolve('home');
+        expect(await arrival).toMatchObject({ status: 204 });
+
+        expect(await worker.open('/')).toBe('home');
+        expect(worker.requests).toHaveLength(1);
+    });
+
+    it('sends a new request when the user tries again', async () => {
+        const worker = startServiceWorker();
+        void worker.open('/');
+        await vi.advanceTimersByTimeAsync(8000);
+
+        const response = worker.open('/');
+        worker.requests[1].resolve('home');
+
+        expect(await response).toBe('home');
+    });
+
+    it('does not show a late page that was left for long', async () => {
+        const worker = startServiceWorker();
+        void worker.open('/');
+        await vi.advanceTimersByTimeAsync(400);
+        worker.requests[0].resolve('old');
+        await vi.advanceTimersByTimeAsync(11_000);
+
+        const response = worker.open('/');
+        worker.requests[1].resolve('new');
+
+        expect(await response).toBe('new');
+    });
+
+    it('says that the server is out of reach when the late page fails', async () => {
+        const worker = startServiceWorker();
+        void worker.open('/folders/3');
+        await vi.advanceTimersByTimeAsync(400);
+        worker.requests[0].reject();
+        await worker.waitForPage('/folders/3');
+
+        expect(await worker.open('/folders/3')).toBe('/offline.html');
+    });
+
+    it.each(['/folders/3/download', '/s/abc/download', '/auth/oidc/redirect'])('only waits for %s', async (path) => {
+        const worker = startServiceWorker();
+        const response = worker.open(path);
+        await vi.advanceTimersByTimeAsync(5000);
+
+        expect(await soFar(response)).toBe('waiting');
+    });
+});

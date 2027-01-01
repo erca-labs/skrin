@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+    <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+        <meta name="color-scheme" content="light dark">
+        <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+        <meta name="theme-color" content="#141619" media="(prefers-color-scheme: dark)">
+        <title>Skrin</title>
+        <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+        <style>
+            /* The launch image, and #splash in resources/views/app.html, look the same. */
+            :root {
+                color-scheme: light dark;
+                --card: light-dark(#ffffff, #141619);
+                --foreground: light-dark(#16181d, #eff1f4);
+                --muted-foreground: light-dark(#5c626d, #9ba2ae);
+                --ring: light-dark(#185fd2, #7db1ff);
+                --action: linear-gradient(light-dark(#30343d, #ffffff), light-dark(#17191e, #dfe3e9));
+                --action-foreground: light-dark(#ffffff, #14161a);
+            }
+
+            body {
+                margin: 0;
+                background: var(--card);
+                color: var(--foreground);
+                font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+                line-height: 1.5;
+            }
+
+            .mark {
+                position: fixed;
+                inset: 0;
+                display: grid;
+                place-items: center;
+            }
+
+            /* Below the mark, which stays where it was. */
+            #slow {
+                position: fixed;
+                inset: calc(50% + 4.5rem) 1.25rem auto;
+                max-width: 20rem;
+                margin: 0 auto;
+                text-align: center;
+            }
+
+            p {
+                margin: 0 0 1.5rem;
+                color: var(--muted-foreground);
+                font-size: 0.875rem;
+                text-wrap: balance;
+            }
+
+            button {
+                min-height: 3rem;
+                padding: 0 1.25rem;
+                border: 0;
+                border-radius: 0.5625rem;
+                background: var(--action);
+                color: var(--action-foreground);
+                font: inherit;
+                font-size: 0.875rem;
+                font-weight: 500;
+            }
+
+            button:focus-visible {
+                outline: 2px solid var(--ring);
+                outline-offset: 2px;
+            }
+        </style>
+    </head>
+    <body>
+        <div class="mark" aria-hidden="true">
+            <svg width="80" height="80" viewBox="0 0 24 24">
+                <linearGradient id="blue" x1="0" y1="0" x2="0" y2="1">
+                    <stop stop-color="#6fb2ff" />
+                    <stop offset="1" stop-color="#1c62d6" />
+                </linearGradient>
+                <path
+                    fill="url(#blue)"
+                    d="M3.57 8.40A5 5 0 0 1 8.5 4.25h7A5 5 0 0 1 20.5 9.25v.96Q12 15.98 3.57 8.40ZM3.5 10.79Q12 17.47 20.5 12.39v2.36A5 5 0 0 1 15.5 19.75h-7a5 5 0 0 1-5-5Z"
+                />
+            </svg>
+        </div>
+        <main id="slow" hidden>
+            <p role="status">Still waiting for your server. Skrin opens as soon as it answers.</p>
+            <button type="button">Try again</button>
+        </main>
+        <script>
+            // The service worker answers once the page has arrived, and hands it over on the reload.
+            const reload = () => location.reload();
+            fetch(location.href, { headers: { 'X-Skrin-Opening': '1' } }).then(reload, reload);
+
+            setTimeout(() => {
+                document.getElementById('slow').hidden = false;
+            }, 8000);
+            document.querySelector('button').addEventListener('click', reload);
+        </script>
+    </body>
+</html>

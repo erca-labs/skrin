@@ -78,6 +78,7 @@ expect "200 " http://box:8080/favicon.svg
 expect "200 " http://box:8080/site.webmanifest
 expect "200 " http://box:8080/sw.js
 expect "200 " http://box:8080/offline.html
+expect "200 " http://box:8080/opening.html
 expect "404 " http://box:8080/design
 expect "200 " http://box:8080/install-mac
 
