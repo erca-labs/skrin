@@ -221,6 +221,7 @@ func (b *Box) Rename(folderRoot, relPath, newName string) (string, error) {
 		return "", err
 	}
 	b.InvalidateSize(src, dst)
+	b.moveVersions(folderRoot, cleaned, dstRel)
 
 	return dstRel, nil
 }
@@ -263,6 +264,7 @@ func (b *Box) Move(folderRoot, relPath, targetDir string) (string, error) {
 		return "", err
 	}
 	b.InvalidateSize(src, dst)
+	b.moveVersions(folderRoot, cleanedSrc, dstRel)
 
 	return dstRel, nil
 }

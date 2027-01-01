@@ -27,7 +27,8 @@ interface Props {
         name: string;
         role: string;
     };
-    versions: VersionEntry[];
+    /** Missing until the server has looked through the folders once. */
+    versions?: VersionEntry[];
     notice?: string;
 }
 
@@ -42,7 +43,7 @@ export default function History({ versions, notice }: Props) {
                 <div className="grid gap-1">
                     <h1>Version history</h1>
                     <p className="text-sm text-muted-foreground">
-                        Earlier copies of files that were replaced or deleted on a synced Mac.
+                        Earlier copies of files that were replaced or moved on a synced Mac.
                     </p>
                 </div>
             </div>
@@ -53,9 +54,13 @@ export default function History({ versions, notice }: Props) {
                 </Alert>
             )}
 
-            {versions.length === 0 ? (
+            {versions === undefined ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                    Looking for earlier copies…
+                </p>
+            ) : versions.length === 0 ? (
                 <EmptyState icon={HistoryIcon} title="No previous versions yet">
-                    When a synced Mac replaces or deletes a file, the copy it had before shows up here.
+                    When a synced Mac replaces a file, the copy it had before shows up here. Deleted files are in Trash.
                 </EmptyState>
             ) : (
                 <Table>

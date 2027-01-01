@@ -3,6 +3,7 @@ package trash
 
 import (
 	"errors"
+	"io/fs"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -14,6 +15,8 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
+	"go.laravel.com/validation"
+	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/accounts"
@@ -31,6 +34,27 @@ type trashView struct {
 	Kind         string `json:"kind"`
 	Size         int64  `json:"size"`
 	DeletedAt    string `json:"deleted_at"`
+}
+
+// syncedView is a file that was deleted on a synced Mac. It has no record of its own, only the copies Syncthing kept.
+type syncedView struct {
+	FolderID     int64  `json:"folder_id"`
+	FolderName   string `json:"folder_name"`
+	Name         string `json:"name"`
+	OriginalPath string `json:"original_path"`
+	Kind         string `json:"kind"`
+	Size         int64  `json:"size"`
+	DeletedAt    string `json:"deleted_at"`
+}
+
+type syncedForm struct {
+	Path string `json:"path"`
+}
+
+func (f *syncedForm) Rules() validation.Rules {
+	return validation.For(f,
+		rule.Field(&f.Path, rule.Required),
+	)
 }
 
 type trashFolderView struct {
@@ -53,10 +77,12 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	editable := make([]models.Folder, 0, len(accessible))
 	editableIDs := make([]int64, 0, len(accessible))
 	folderNames := make(map[int64]string, len(accessible))
 	for _, a := range accessible {
 		if a.CanEdit() {
+			editable = append(editable, a.Folder)
 			editableIDs = append(editableIDs, a.Folder.ID)
 			folderNames[a.Folder.ID] = a.Folder.Name
 		}
@@ -117,6 +143,28 @@ func Index(r *web.Request) *web.Response {
 		})
 	}
 
+	synced, err := svc.VersionsProp(r, editable, func(all []services.FolderVersions) []syncedView {
+		views := make([]syncedView, 0)
+		for _, f := range all {
+			for _, e := range f.Deleted {
+				views = append(views, syncedView{
+					FolderID:     f.Folder.ID,
+					FolderName:   f.Folder.Name,
+					Name:         e.Name,
+					OriginalPath: e.OriginalPath,
+					Kind:         models.EntryKindFile,
+					Size:         e.Size,
+					DeletedAt:    e.SavedAt.UTC().Format("2006-01-02T15:04:05Z"),
+				})
+			}
+		}
+
+		return views
+	})
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	notice, _ := r.Session().Value[string]("notice")
 	if notice != "" {
 		r.Session().Forget("notice")
@@ -125,6 +173,7 @@ func Index(r *web.Request) *web.Response {
 	return inertia.Render("Trash", inertia.Props{
 		"user":           current,
 		"items":          views,
+		"syncedItems":    synced,
 		"deletedFolders": deletedFolderViews,
 		"sizes": svc.StatsProp(slices.Collect(maps.Values(roots)), func(counted map[string]storage.FolderStats) sizesView {
 			sizes := sizesView{Total: itemBytes, Folders: make(map[int64]int64, len(roots))}
@@ -252,13 +301,21 @@ func Restore(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
-	item, _, ok, res := loadEditableItem(r)
+	item, folder, ok, res := loadEditableItem(r)
 	if !ok {
 		return res
 	}
 
 	box := services.From(r).Box
+	root, err := box.FolderRoot(folder.DiskPath)
+	if err != nil {
+		return web.Fail(err)
+	}
 	if err := box.DeleteTrashed(item.TrashKey); err != nil {
+		return web.Fail(err)
+	}
+	// Otherwise a file that was changed on a Mac before would come back to Trash as its earlier copy.
+	if err := box.DeleteVersionsInTrash(root, storage.TrashedPath{Path: item.OriginalPath, At: item.DeletedAt}); err != nil {
 		return web.Fail(err)
 	}
 
@@ -267,6 +324,78 @@ func Destroy(r *web.Request) *web.Response {
 	}
 
 	return web.RedirectRoute("trash")
+}
+
+// RestoreSynced brings back a file that was deleted on a synced Mac.
+func RestoreSynced(r *web.Request) *web.Response {
+	root, res := loadSyncedRoot(r)
+	if res != nil {
+		return res
+	}
+	input, err := r.Validate[syncedForm]()
+	if err != nil {
+		return web.Fail(err)
+	}
+
+	restored, err := services.From(r).Box.RestoreDeleted(root, input.Path)
+	if err != nil {
+		if errors.Is(err, storage.ErrInvalidPath) || errors.Is(err, fs.ErrNotExist) {
+			return web.Abort(http.StatusNotFound)
+		}
+
+		return web.Fail(err)
+	}
+
+	r.Session().Flash("notice", "Restored to "+restored+".")
+
+	return web.RedirectRoute("trash")
+}
+
+// DestroySynced deletes every copy of a file that was deleted on a synced Mac.
+func DestroySynced(r *web.Request) *web.Response {
+	root, res := loadSyncedRoot(r)
+	if res != nil {
+		return res
+	}
+
+	// A DELETE has no body, so the path is in the query.
+	if err := services.From(r).Box.DeleteVersions(root, r.URL.Query().Get("path")); err != nil {
+		if errors.Is(err, storage.ErrInvalidPath) {
+			return web.Abort(http.StatusNotFound)
+		}
+
+		return web.Fail(err)
+	}
+
+	return web.RedirectRoute("trash")
+}
+
+// loadSyncedRoot finds where the folder in the address is on disk, for its editors only.
+func loadSyncedRoot(r *web.Request) (string, *web.Response) {
+	folderID, err := r.PathInt("folder")
+	if err != nil {
+		return "", web.Abort(http.StatusNotFound)
+	}
+	access, err := accounts.FindAccessibleFolder(r, models.CurrentUser(r), folderID)
+	if err != nil {
+		if _, ok := errors.AsType[*db.NotFoundError](err); ok {
+			return "", web.Abort(http.StatusNotFound)
+		}
+		if errors.Is(err, accounts.ErrForbidden) {
+			return "", web.Abort(http.StatusForbidden)
+		}
+
+		return "", web.Fail(err)
+	}
+	if !access.CanEdit() {
+		return "", web.Abort(http.StatusForbidden)
+	}
+	root, err := services.From(r).Box.FolderRoot(access.Folder.DiskPath)
+	if err != nil {
+		return "", web.Fail(err)
+	}
+
+	return root, nil
 }
 
 func loadEditableItem(r *web.Request) (models.TrashItem, models.Folder, bool, *web.Response) {

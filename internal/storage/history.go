@@ -352,7 +352,8 @@ func parseVersionName(rel string, fallback time.Time) (string, time.Time) {
 	if dir != "." {
 		origRel = dir + "/" + origBase
 	}
-	ts, err := time.Parse("20060102-150405", match[2]+"-"+match[3])
+	// Syncthing names copies in local time, and it runs with Skrin's time zone.
+	ts, err := time.ParseInLocation("20060102-150405", match[2]+"-"+match[3], time.Local)
 	if err != nil {
 		ts = fallback
 	}

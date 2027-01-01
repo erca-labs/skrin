@@ -33,6 +33,9 @@ func TestHistoryConflictsAndStatusEndpoints(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(personalDir, "Budget.txt"), []byte("server"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(personalDir, "Plan.txt"), []byte("v2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	conflictName := "Budget.sync-conflict-20261225-120000-MAC1.txt"
 	if err := os.WriteFile(filepath.Join(personalDir, conflictName), []byte("mac"), 0o600); err != nil {
 		t.Fatal(err)
@@ -54,8 +57,8 @@ func TestHistoryConflictsAndStatusEndpoints(t *testing.T) {
 	owner.Post("/folders/"+strconv.FormatInt(folderID, 10)+"/history/restore", url.Values{
 		"version_path": {"Plan~20261224-101500.txt"},
 	}).AssertRedirect("/history")
-	if _, err := os.Stat(filepath.Join(personalDir, "Plan.txt")); err != nil {
-		t.Fatalf("expected restored Plan.txt: %v", err)
+	if _, err := os.Stat(filepath.Join(personalDir, "Plan (restored).txt")); err != nil {
+		t.Fatalf("expected restored Plan (restored).txt: %v", err)
 	}
 
 	// Conflicts lists conflict and moves discarded copy to Trash.
