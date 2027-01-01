@@ -221,14 +221,33 @@ func (b *Box) DeleteVersions(folderRoot, relPath string) error {
 }
 
 // DeleteVersionsInTrash deletes the copies that were made before a file or directory was moved to Trash in Skrin, so
-// that deleting it from Trash leaves nothing behind.
+// that deleting it from Trash leaves nothing behind. It fails when it can't read where they are.
 func (b *Box) DeleteVersionsInTrash(folderRoot string, trashed TrashedPath) error {
-	entries, err := ListVersions(folderRoot)
+	if HasHiddenPart(trashed.Path) {
+		return nil // a conflict copy, which has no earlier copies
+	}
+	entries, err := b.versionsAt(folderRoot, trashed.Path)
 	if err != nil {
 		return err
 	}
+	versionsRoot := filepath.Join(folderRoot, versionsDirName)
+	dir, err := b.Resolve(versionsRoot, trashed.Path)
+	if err != nil {
+		return err
+	}
+	below, err := walkVersions(versionsRoot, dir, func(err error) error {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return nil
+		}
+
+		return err
+	})
+	if err != nil {
+		return err
+	}
+
 	versions := make([]VersionEntry, 0)
-	for _, e := range entries {
+	for _, e := range append(entries, below...) {
 		if inTrash([]TrashedPath{trashed}, e) {
 			versions = append(versions, e)
 		}
@@ -272,7 +291,7 @@ func (b *Box) moveVersions(folderRoot, from, to string, trashed []TrashedPath) {
 }
 
 func (b *Box) moveVersionsOf(folderRoot, from, to string, trashed []TrashedPath) error {
-	versions, err := b.FileVersions(folderRoot, from)
+	versions, err := b.versionsAt(folderRoot, from)
 	if err != nil {
 		return err
 	}

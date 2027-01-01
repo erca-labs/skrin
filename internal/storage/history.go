@@ -65,9 +65,24 @@ func ListVersions(folderRoot string) ([]VersionEntry, error) {
 		return []VersionEntry{}, nil
 	}
 
+	items, err := walkVersions(versionsRoot, versionsRoot, func(error) error { return nil })
+	if err != nil {
+		return nil, err
+	}
+
+	sortVersions(items)
+
+	return items, nil
+}
+
+// walkVersions reads the copies in dir and below it. What can't be read goes to failed, which decides whether to go on.
+func walkVersions(versionsRoot, dir string, failed func(error) error) ([]VersionEntry, error) {
 	items := make([]VersionEntry, 0)
-	err = filepath.WalkDir(versionsRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+	err := filepath.WalkDir(dir, func(fullPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return failed(walkErr)
+		}
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 			return nil
 		}
 		rel, err := filepath.Rel(versionsRoot, fullPath)
@@ -80,13 +95,8 @@ func ListVersions(folderRoot string) ([]VersionEntry, error) {
 
 		return nil
 	})
-	if err != nil {
-		return nil, err
-	}
 
-	sortVersions(items)
-
-	return items, nil
+	return items, err
 }
 
 // FileVersions lists the previous copies of one file, newest first. It reads only the directory they are in.

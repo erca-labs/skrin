@@ -207,3 +207,54 @@ func TestEarlierCopiesOfWhatIsInTrashStayWhenTheirDirectoryMoves(t *testing.T) {
 	_, earlier = f.split()
 	expectPaths(t, "earlier", earlier, "Papers/Plan~20261224-100000.txt")
 }
+
+func TestEarlierCopiesFollowTheFileWithTheSameSpaces(t *testing.T) {
+	f := newVersionsFolder(t)
+	f.put("note.txt", "plain", 1)
+	f.put(" note.txt", "spaced", 2)
+	f.put(".stversions/note~20261224-100000.txt", "plain before", 3)
+	f.put(".stversions/ note~20261224-100000.txt", "spaced before", 4)
+
+	if _, err := f.box.Rename(f.root, "./ note.txt", "moved.txt"); err != nil {
+		t.Fatal(err)
+	}
+	_, earlier := f.split()
+	expectPaths(t, "earlier", earlier, "moved~20261224-100000.txt", "note~20261224-100000.txt")
+	if moved, err := f.box.FileVersions(f.root, "moved.txt"); err != nil || len(moved) != 1 || moved[0].Size != int64(len("spaced before")) {
+		t.Fatalf("moved = %+v, %v", moved, err)
+	}
+}
+
+func TestDeletingCopiesFailsWhenTheyCantBeRead(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root can read everything")
+	}
+	f := newVersionsFolder(t)
+	f.put(".stversions/Docs/Sub/Note~20261224-100000.txt", "before", 1)
+	f.put(".stversions/Other/Note~20261224-100000.txt", "before", 2)
+	at := time.Date(2026, 12, 25, 0, 0, 0, 0, time.Local)
+	closed := filepath.Join(f.root, ".stversions", "Docs", "Sub")
+	if err := os.Chmod(closed, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(closed, 0o750) })
+
+	for _, rel := range []string{"Docs", "Docs/Sub/Note.txt"} {
+		if err := f.box.DeleteVersionsInTrash(f.root, storage.TrashedPath{Path: rel, At: at}); err == nil {
+			t.Fatalf("deleting the copies of %s said nothing", rel)
+		}
+	}
+	// It's only in the way of what is in there.
+	if err := f.box.DeleteVersionsInTrash(f.root, storage.TrashedPath{Path: "Other", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(closed, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.box.DeleteVersionsInTrash(f.root, storage.TrashedPath{Path: "Docs", At: at}); err != nil {
+		t.Fatal(err)
+	}
+	deleted, earlier := f.split()
+	expectPaths(t, "deleted", deleted)
+	expectPaths(t, "earlier", earlier)
+}

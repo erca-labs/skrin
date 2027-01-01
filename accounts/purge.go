@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,10 +43,12 @@ func PurgeExpiredTrash(ctx context.Context, box *storage.Box, eng engine.SyncEng
 	for i := range expiredItems {
 		item := expiredItems[i]
 		if box != nil {
-			if err := box.DeleteTrashed(item.TrashKey); err != nil && !os.IsNotExist(err) {
-				return result, err
-			}
+			// The item stays until its copies are gone too. One folder that can't be read doesn't stop the rest.
 			if err := deleteEarlierCopies(ctx, box, item); err != nil {
+				slog.WarnContext(ctx, "The earlier copies of an expired Trash item could not be deleted.", "item", item.ID, "error", err)
+				continue
+			}
+			if err := box.DeleteTrashed(item.TrashKey); err != nil && !os.IsNotExist(err) {
 				return result, err
 			}
 		}

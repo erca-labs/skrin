@@ -97,6 +97,10 @@ func TestFilesDeletedOnAMacAreInTrash(t *testing.T) {
 	put("Docs/Note.txt", "now")
 	owner.Post("/folders/2/trash", url.Values{"path": {"Docs/Note.txt"}})
 	owner.Put("/folders/2/rename", url.Values{"path": {"Docs"}, "name": {"Papers"}})
+	gone(filepath.Join(root, "Docs"))
+	if _, err := os.Stat(filepath.Join(root, "Papers")); err != nil {
+		t.Fatal(err)
+	}
 	owner.Get("/trash").AssertPropCount("items", 1).AssertPropCount("syncedItems", 0)
 	box, err := storage.New(dataDir)
 	if err != nil {

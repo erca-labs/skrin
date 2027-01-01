@@ -299,11 +299,12 @@ func Destroy(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	if err := box.DeleteTrashed(item.TrashKey); err != nil {
+	// Otherwise a file that was changed on a Mac before would come back to Trash as its earlier copy. The item stays
+	// until they are gone.
+	if err := box.DeleteVersionsInTrash(root, storage.TrashedPath{Path: item.OriginalPath, At: item.DeletedAt}); err != nil {
 		return web.Fail(err)
 	}
-	// Otherwise a file that was changed on a Mac before would come back to Trash as its earlier copy.
-	if err := box.DeleteVersionsInTrash(root, storage.TrashedPath{Path: item.OriginalPath, At: item.DeletedAt}); err != nil {
+	if err := box.DeleteTrashed(item.TrashKey); err != nil {
 		return web.Fail(err)
 	}
 
