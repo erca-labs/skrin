@@ -13,7 +13,7 @@ on:
         branches:
             - main
         tags:
-            - 'v*'
+            - 'mac-v*'
         paths:
             - 'macos/**'
             - 'cmd/agent/**'
@@ -45,6 +45,11 @@ jobs:
               with:
                   filter: blob:none
 
+            # Fails before the build when the changelog was forgotten.
+            - name: Write the release notes
+              if: env.RELEASE == 'true'
+              run: scripts/release-notes.sh macos/CHANGELOG.md "${GITHUB_REF_NAME#mac-v}" > notes.md
+
             - name: Install Go
               uses: actions/setup-go@v5
               with:
@@ -73,7 +78,7 @@ jobs:
                   # The SHA-1 of the "Skrin Mac Release" certificate. Never change it: macOS would
                   # ask everyone for folder access again.
                   SKRIN_SIGN_IDENTITY: 9CD948552983C7941EFDFCAB2B6B455BDE26D393
-              run: SKRIN_FEED_URL="$SKRIN_MAC_RELEASES/appcast.xml" scripts/build-macos-app.sh "${GITHUB_REF_NAME#v}"
+              run: SKRIN_FEED_URL="$SKRIN_MAC_RELEASES/appcast.xml" scripts/build-macos-app.sh "${GITHUB_REF_NAME#mac-v}"
 
             - name: Build
               if: env.RELEASE != 'true'
@@ -110,19 +115,7 @@ jobs:
                       --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" \
                       release
                   grep -q 'sparkle:edSignature=' release/appcast.xml
-                  # The Release workflow publishes the container for the same tag.
-                  cat > notes.md <<NOTES
-                  ## Server
-
-                  \`\`\`bash
-                  docker pull ghcr.io/erca-labs/skrin:$GITHUB_REF_NAME
-                  \`\`\`
-
-                  The [Docker Compose guide](https://erca-labs.github.io/skrin/docs/setup/docker/) shows how to set it up.
-
-                  ## Mac app
-
-                  Download \`Skrin.dmg\` below. An app that's already installed updates itself.
-                  NOTES
+                  printf '\n%s\n' "Download \`Skrin.dmg\` below. An app that's already installed updates itself." >> notes.md
+                  # Installed apps and download buttons use the "latest" release, so it's always the Mac app's.
                   gh release create "$GITHUB_REF_NAME" dist/Skrin.dmg release/Skrin.zip release/appcast.xml \
-                      --repo "$GITHUB_REPOSITORY" --verify-tag --title "Skrin ${GITHUB_REF_NAME#v}" --notes-file notes.md
+                      --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Skrin for Mac ${GITHUB_REF_NAME#mac-v}" --notes-file notes.md

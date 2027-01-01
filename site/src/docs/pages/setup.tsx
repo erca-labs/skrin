@@ -583,6 +583,11 @@ SKRIN_SYNCTHING_NAT: 'true'`}</DocCode>
                             <code>true</code>,
                             'Runs a daily verified SQLite backup to .backups/skrin.sqlite. Set false if handled externally.',
                         ],
+                        [
+                            <code key="uc">SKRIN_UPDATE_CHECKS</code>,
+                            <code>true</code>,
+                            'Asks GitHub once a day for a newer release, and shows it under Admin → Server.',
+                        ],
                     ]}
                 />
 

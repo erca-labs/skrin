@@ -1,3 +1,5 @@
+import type { ReactNode } from 'react';
+
 import { StatusDot } from '@/components/StatusDot';
 import { AllWell, ProblemList, StatusGroup, StatusRow } from '@/components/StatusRows';
 import { formatBytes, formatDateTime, formatLastSeen } from '@/lib/format';
@@ -68,8 +70,8 @@ function sinceLine(problem: Problem) {
     return problem.since ? `Since ${formatDateTime(problem.since)}` : undefined;
 }
 
-/** How the server is doing, with problems first. */
-export function ServerHealth({ status }: { status: ServerStatus }) {
+/** How the server is doing, with problems first. Its children go between those and the facts. */
+export function ServerHealth({ status, children }: { status: ServerStatus; children?: ReactNode }) {
     const { problems, sync, disks, uploads, backup, devices } = status;
 
     return (
@@ -85,6 +87,8 @@ export function ServerHealth({ status }: { status: ServerStatus }) {
                     }))}
                 />
             )}
+
+            {children}
 
             <div className="grid gap-8">
                 <StatusGroup title="Sync">

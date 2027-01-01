@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/auth"
@@ -22,6 +23,7 @@ import (
 	"app/resources"
 	"app/routes"
 	"app/services"
+	"app/updates"
 )
 
 func Options() laravel.Options {
@@ -75,7 +77,8 @@ type sidebarFolder struct {
 	Kind string `json:"kind"`
 }
 
-// share gives every page the folders for the sidebar. They're read after the handler, so a change it made shows.
+// share gives every page what the sidebar shows: the folders, and for the owner whether there is a newer Skrin. It's read
+// after the handler, so a change it made shows.
 func share(r *web.Request) (inertia.Props, error) {
 	return inertia.Props{
 		"sidebarFolders": inertia.Lazy(func(ctx context.Context) ([]sidebarFolder, error) {
@@ -93,6 +96,15 @@ func share(r *web.Request) (inertia.Props, error) {
 			}
 
 			return folders, nil
+		}),
+		"updateAvailable": inertia.Lazy(func(ctx context.Context) (bool, error) {
+			current := models.CurrentUser(r)
+			if current == nil || !current.IsOwner() {
+				return false, nil
+			}
+			update, err := updates.Load(ctx, services.From(r).UpdateChecks, time.Now())
+
+			return update.State == updates.Available, err
 		}),
 	}, nil
 }

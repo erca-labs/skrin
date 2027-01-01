@@ -11,7 +11,11 @@ interface UserSummary {
 
 /** Persistent workspace shell reading the signed-in user from Inertia page props. */
 export function AppLayout({ children, active }: { children: ReactNode; active?: ShellProps['active'] }) {
-    const { props, url } = usePage<{ user?: UserSummary; sidebarFolders?: SidebarFolder[] }>();
+    const { props, url } = usePage<{
+        user?: UserSummary;
+        sidebarFolders?: SidebarFolder[];
+        updateAvailable?: boolean;
+    }>();
     const contentRef = useRef<HTMLDivElement>(null);
     const pending = usePendingVisit();
     usePreloadedTabs(Boolean(props.user));
@@ -22,6 +26,7 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
             active={pending?.slow ? sectionOf(pending.path) : active}
             user={props.user}
             folders={props.sidebarFolders}
+            updateAvailable={props.updateAvailable}
             activeFolder={folderOf(pending?.slow ? pending.path : url)}
             contentRef={contentRef}
             opening={pending?.slow ? pending.path : undefined}

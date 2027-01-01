@@ -27,6 +27,21 @@ test('the owner gets Admin next to Account', () => {
     expect(sidebarLinks('owner').slice(-2)).toEqual(['Admin', 'Account']);
 });
 
+test('only the owner sees beside Admin that there is an update', () => {
+    const shell = (role: string) => (
+        <Shell user={{ name: 'Pat', role }} updateAvailable>
+            Page
+        </Shell>
+    );
+    const { rerender } = render(shell('owner'));
+    expect(screen.getByRole('link', { name: 'Admin, update available' })).toHaveAttribute('href', '/admin');
+    expect(screen.getByRole('button', { name: 'Account, update available' })).toBeInTheDocument();
+
+    rerender(shell('member'));
+    expect(screen.queryByText('Update')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Account' })).toBeInTheDocument();
+});
+
 test('members get only Account', () => {
     expect(sidebarLinks('member').slice(-2)).toEqual(['Devices', 'Account']);
 });

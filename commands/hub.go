@@ -28,6 +28,7 @@ var All = []laravel.Command{
 	&BackupDatabase{},
 	&Box{},
 	&CheckAlerts{},
+	&CheckUpdates{},
 	&PurgeThumbnails{},
 	&PurgeTrash{},
 	&PurgeUploads{},
@@ -217,6 +218,20 @@ func (*Box) Run(ctx context.Context, c *console.Console) error {
 		defer ticker.Stop()
 		for {
 			background("database:backup", "--daily")
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+			}
+		}
+	}()
+
+	// Look for a newer release once a day. Like the backup, it asks every hour.
+	go func() {
+		ticker := time.NewTicker(time.Hour)
+		defer ticker.Stop()
+		for {
+			background("updates:check", "--daily")
 			select {
 			case <-ctx.Done():
 				return

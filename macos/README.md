@@ -48,7 +48,7 @@ The icon comes from `resources/images/brand/app-icon.svg`. After changing that, 
 
 ## Release a new version
 
-Push `main` and a `v*` tag, such as `v0.3.2`, to GitHub. [mac.yml](../.github/workflows/mac.yml) builds and signs the app there and publishes it as a release. Changes to the app on any branch are built too, but not published.
+The app has its own version numbers, apart from the server's. In [CHANGELOG.md](CHANGELOG.md), give the *Unreleased* section the new number and today's date, and add an empty one above it. When that is on `main`, push a `mac-v*` tag, such as `mac-v0.3.9`. [mac.yml](../.github/workflows/mac.yml) builds and signs the app and publishes it as a release with those notes. Changes to the app on any branch are built too, but not published.
 
 Releases are served directly from GitHub Releases:
 
@@ -57,9 +57,11 @@ Releases are served directly from GitHub Releases:
 | `releases/latest/download/Skrin.dmg` | The download buttons |
 | `releases/latest/download/Skrin.zip` | The line for Terminal |
 | `releases/latest/download/appcast.xml` | Installed apps, which look for updates here |
-| `releases/download/v0.3.2/Skrin.zip` | The update itself |
+| `releases/download/mac-v0.3.9/Skrin.zip` | The update itself |
 
-Earlier versions look for updates at an older feed address, so they have to be replaced by hand.
+The app's release must stay the one that GitHub calls *latest*, so server releases are published without that mark. Never delete 0.3.8 (`v0.3.8`) before there is a newer release of the app.
+
+Versions before 0.3.6 trust another key, so they have to be replaced by hand.
 
 The GitHub repository needs these secrets:
 
