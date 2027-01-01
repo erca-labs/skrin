@@ -110,5 +110,19 @@ jobs:
                       --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" \
                       release
                   grep -q 'sparkle:edSignature=' release/appcast.xml
+                  # The Release workflow publishes the container for the same tag.
+                  cat > notes.md <<NOTES
+                  ## Server
+
+                  \`\`\`bash
+                  docker pull ghcr.io/erca-labs/skrin:$GITHUB_REF_NAME
+                  \`\`\`
+
+                  The [Docker Compose guide](https://erca-labs.github.io/skrin/docs/setup/docker/) shows how to set it up.
+
+                  ## Mac app
+
+                  Download \`Skrin.dmg\` below. An app that's already installed updates itself.
+                  NOTES
                   gh release create "$GITHUB_REF_NAME" dist/Skrin.dmg release/Skrin.zip release/appcast.xml \
-                      --repo "$GITHUB_REPOSITORY" --verify-tag --title "Skrin ${GITHUB_REF_NAME#v}" --notes "Skrin for Mac."
+                      --repo "$GITHUB_REPOSITORY" --verify-tag --title "Skrin ${GITHUB_REF_NAME#v}" --notes-file notes.md
