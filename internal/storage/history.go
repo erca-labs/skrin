@@ -89,7 +89,11 @@ func walkVersions(versionsRoot, dir string, failed func(error) error) ([]Version
 		if err != nil {
 			return nil
 		}
-		if entry, ok := versionEntry(filepath.ToSlash(rel), d); ok {
+		entry, ok, err := versionEntry(filepath.ToSlash(rel), d)
+		if err != nil {
+			return failed(err)
+		}
+		if ok {
 			items = append(items, entry)
 		}
 
@@ -128,7 +132,11 @@ func (b *Box) versionsAt(folderRoot, rel string) ([]VersionEntry, error) {
 		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		if entry, ok := versionEntry(path.Join(dir, d.Name()), d); ok && entry.OriginalPath == rel {
+		entry, ok, err := versionEntry(path.Join(dir, d.Name()), d)
+		if err != nil {
+			return nil, err
+		}
+		if ok && entry.OriginalPath == rel {
 			items = append(items, entry)
 		}
 	}
@@ -138,15 +146,18 @@ func (b *Box) versionsAt(folderRoot, rel string) ([]VersionEntry, error) {
 }
 
 // versionEntry describes a copy in .stversions by its path there. It is false for hidden files and ones that are gone.
-func versionEntry(rel string, d fs.DirEntry) (VersionEntry, bool) {
+func versionEntry(rel string, d fs.DirEntry) (VersionEntry, bool, error) {
 	info, err := d.Info()
+	if errors.Is(err, fs.ErrNotExist) {
+		return VersionEntry{}, false, nil
+	}
 	if err != nil {
-		return VersionEntry{}, false
+		return VersionEntry{}, false, err
 	}
 	modified := info.ModTime().UTC()
 	original, savedAt := parseVersionName(rel, modified)
 	if HasHiddenPart(original) {
-		return VersionEntry{}, false
+		return VersionEntry{}, false, nil
 	}
 
 	return VersionEntry{
@@ -156,7 +167,7 @@ func versionEntry(rel string, d fs.DirEntry) (VersionEntry, bool) {
 		Size:         info.Size(),
 		ModifiedAt:   modified,
 		SavedAt:      savedAt,
-	}, true
+	}, true, nil
 }
 
 func sortVersions(items []VersionEntry) {

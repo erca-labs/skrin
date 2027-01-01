@@ -197,11 +197,11 @@ func (b *Box) Rename(folderRoot, relPath, newName string, trashed ...TrashedPath
 		return "", err
 	}
 
+	cleaned := cleanExact(relPath)
 	src, err := b.Resolve(folderRoot, relPath)
 	if err != nil {
 		return "", err
 	}
-	cleaned := CleanRel(relPath)
 	if cleaned == "" || HasHiddenPart(cleaned) {
 		return "", ErrInvalidPath
 	}
