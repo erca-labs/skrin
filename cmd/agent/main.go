@@ -11,6 +11,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -223,7 +224,7 @@ func cmdPair(args []string) error {
 	}
 
 	fmt.Printf("Connected %s to %s (%d folders mapped under %s).\n", cfg.DeviceName, cfg.Server, len(cfg.Folders), cfg.SyncDir)
-	fmt.Println("Run `skrin-agent run` to start syncing and open http://127.0.0.1:47190 for status.")
+	fmt.Println("Run `skrin-agent run` to start syncing. It prints how to open the status page.")
 	return nil
 }
 
@@ -270,7 +271,7 @@ func cmdAddFolder(args []string) error {
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	popoverAddr := fs.String("listen", defaultPopoverAddr, "Local status popover address")
+	popoverAddr := fs.String("listen", defaultPopoverAddr, "Loopback status popover address")
 	stBin := fs.String("syncthing-bin", "", "Path to syncthing binary (defaults to PATH)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -281,6 +282,14 @@ func cmdRun(args []string) error {
 		return err
 	}
 
+	addr, err := net.ResolveTCPAddr("tcp", *popoverAddr)
+	if err != nil || !addr.IP.IsLoopback() {
+		return errors.New("listen address must be loopback")
+	}
+	config, err := configPath()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -521,20 +530,16 @@ func cmdRun(args []string) error {
 		},
 	}
 
-	popSrv := &http.Server{
-		Addr:    *popoverAddr,
-		Handler: newPopoverHandler(state, actions),
+	// The status API is optional: a busy port must not stop the backup.
+	popover, err := servePopover(addr, filepath.Dir(config), state, actions)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "skrin-agent: syncing without the status API on %s: %v\n", addr, err)
+		fmt.Printf("skrin-agent running for %s (no status UI)\n", cfg.DeviceName)
+	} else {
+		defer popover.Close()
+		fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, popover.host)
+		fmt.Printf("Status login: skrin (password in %s)\n", popover.passwordPath)
 	}
-	go func() {
-		_ = popSrv.ListenAndServe()
-	}()
-	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = popSrv.Shutdown(shutCtx)
-	}()
-
-	fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, *popoverAddr)
 
 	refreshProgress := func(onlyFolder string) {
 		if st == nil || !st.Ping(ctx) {
