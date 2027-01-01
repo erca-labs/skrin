@@ -283,6 +283,9 @@ func (a *agent) pause(ctx context.Context, paused bool) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
+	if err := a.findPausedLocked(ctx); err != nil {
+		return err
+	}
 	err := a.pauseFoldersLocked(ctx, paused)
 	if err == nil {
 		err = a.savePausedLocked(paused)
@@ -294,27 +297,32 @@ func (a *agent) pause(ctx context.Context, paused bool) error {
 }
 
 // checkPaused brings Syncthing in line with the saved choice. It doesn't need
-// the server. Without a saved choice, one paused folder means it was paused:
-// older agents left folders added during a pause running.
+// the server.
 func (a *agent) checkPaused(ctx context.Context) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 
-	if a.st == nil || !a.st.Ping(ctx) {
-		return nil
-	}
-	if a.cfg.Paused == nil {
-		folders, err := a.st.ListFolders(ctx)
-		if err != nil {
-			return err
-		}
-		mapped := mappedFolderIDs(a.cfg.Folders)
-		paused := slices.ContainsFunc(folders, func(f syncthingFolder) bool { return f.Paused && mapped[f.ID] })
-		if err := a.savePausedLocked(paused); err != nil {
-			return err
-		}
+	if err := a.findPausedLocked(ctx); err != nil || a.cfg.Paused == nil {
+		return err
 	}
 	return a.pauseFoldersLocked(ctx, *a.cfg.Paused)
+}
+
+// findPausedLocked takes a missing choice from Syncthing, if it is running. One
+// paused folder means it was paused: older agents left folders added during a
+// pause running.
+func (a *agent) findPausedLocked(ctx context.Context) error {
+	if a.cfg.Paused != nil || a.st == nil || !a.st.Ping(ctx) {
+		return nil
+	}
+	folders, err := a.st.ListFolders(ctx)
+	if err != nil {
+		return err
+	}
+	mapped := mappedFolderIDs(a.cfg.Folders)
+	return a.savePausedLocked(slices.ContainsFunc(folders, func(f syncthingFolder) bool {
+		return f.Paused && mapped[f.ID]
+	}))
 }
 
 // pauseFoldersLocked skips folders that Syncthing doesn't have yet: they get

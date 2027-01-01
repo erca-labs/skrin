@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -228,6 +229,29 @@ func TestAFailedPauseChangesNothing(t *testing.T) {
 	if err := a.pause(t.Context(), true); err == nil {
 		t.Fatal("the pause reported no error")
 	}
+	b.wantPaused(t, a, false, "skrin-1")
 	_ = a.check(t.Context())
 	b.wantPaused(t, a, false, "skrin-1", "skrin-2")
+}
+
+// The agent hasn't seen an older agent's pause yet when the save fails.
+func TestAPauseThatCannotBeSavedChangesNothing(t *testing.T) {
+	one := pausedFolder(t, 1, "skrin-1")
+	b := newPauseBox(t, one)
+	b.paused["skrin-1"] = false
+	b.syncthingDown, b.skrinDown = true, true
+	a := b.start(t, agentConfig{Folders: []folderMapping{one}})
+	b.set(func() { b.syncthingDown = false })
+
+	// A file where the configuration folder should be.
+	notADir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notADir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", notADir)
+	t.Setenv("HOME", notADir)
+	if err := a.pause(t.Context(), true); err == nil {
+		t.Fatal("the pause reported no error")
+	}
+	b.wantPaused(t, a, false, "skrin-1")
 }
