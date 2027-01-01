@@ -21,9 +21,9 @@ const APP_PAGE = /^\/(folders\/\d+|shares|trash|history|conflicts|devices|accoun
 // Most pages arrive well before this, and then open without /opening.html.
 const OPENING_DELAY = 400;
 // How long a page that arrived late is kept for /opening.html to pick up.
-const LATE_PAGE_LIFETIME = 10_000;
-// Pages that /opening.html is waiting for, by address.
-const latePages = new Map();
+const LATE_PAGE_LIFETIME = 3000;
+// Pages that were slow to arrive, until they're shown. Two windows may wait for the same address.
+const latePages = new Set();
 
 self.addEventListener('install', (event) => {
     event.waitUntil(
@@ -61,7 +61,10 @@ self.addEventListener('fetch', (event) => {
 
     // /opening.html asks when its page has arrived. The answer is empty: the page comes with the reload after it.
     if (request.headers.has('X-Skrin-Opening')) {
-        const late = latePages.get(addressOf(url));
+        const late = newest(addressOf(url), ({ awaited }) => !awaited);
+        if (late) {
+            late.awaited = true;
+        }
         event.respondWith(Promise.resolve(late?.page).then(() => new Response(null, { status: 204 })));
         return;
     }
@@ -98,6 +101,17 @@ function addressOf(url) {
     return url.pathname + url.search;
 }
 
+/** The last of the late pages at an address that fits, after dropping those nobody came back for. */
+function newest(address, fits) {
+    for (const late of latePages) {
+        if (late.at > 0 && Date.now() - late.at >= LATE_PAGE_LIFETIME) {
+            latePages.delete(late);
+        }
+    }
+
+    return [...latePages].filter((late) => late.address === address && fits(late)).pop();
+}
+
 function fetchPage(request) {
     return fetch(request).catch(async () => (await caches.match(OFFLINE_URL)) || Response.error());
 }
@@ -108,14 +122,15 @@ function fetchPage(request) {
  */
 async function openAppPage(event, url) {
     const address = addressOf(url);
-    const arrived = latePages.get(address);
-    latePages.delete(address);
-    // One that hasn't arrived yet is left behind: the user tried again, and a new request may get through sooner.
-    if (arrived?.at && Date.now() - arrived.at < LATE_PAGE_LIFETIME) {
+    // One that hasn't arrived yet stays: another window may be waiting for it. If the user tried again instead, a new
+    // request may get through sooner.
+    const arrived = newest(address, ({ at }) => at > 0);
+    if (arrived) {
+        latePages.delete(arrived);
         return arrived.page;
     }
 
-    const late = { page: fetchPage(event.request), at: 0 };
+    const late = { address, page: fetchPage(event.request), at: 0, awaited: false };
     const opening = await Promise.race([
         late.page.then(() => undefined),
         new Promise((resolve) => setTimeout(resolve, OPENING_DELAY)).then(() => caches.match(OPENING_URL)),
@@ -124,7 +139,7 @@ async function openAppPage(event, url) {
         return late.page;
     }
 
-    latePages.set(address, late);
+    latePages.add(late);
     event.waitUntil(
         late.page.then(() => {
             late.at = Date.now();

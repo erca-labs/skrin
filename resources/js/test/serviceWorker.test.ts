@@ -40,7 +40,7 @@ function startServiceWorker() {
     return {
         requests,
         open: (path: string) => send(path),
-        waitForPage: (path: string) => send(path, { mode: 'cors', headers: { 'X-Skrin-Opening': '1' } }),
+        waitForPage: async (path: string) => send(path, { mode: 'cors', headers: { 'X-Skrin-Opening': '1' } }),
     };
 }
 
@@ -81,6 +81,42 @@ describe('service worker', () => {
 
         expect(await worker.open('/')).toBe('home');
         expect(worker.requests).toHaveLength(1);
+    });
+
+    it('gives each of two windows that open the same slow page its own', async () => {
+        const worker = startServiceWorker();
+        void worker.open('/');
+        await vi.advanceTimersByTimeAsync(100);
+        void worker.open('/');
+        await vi.advanceTimersByTimeAsync(400);
+        const first = worker.waitForPage('/');
+        const second = worker.waitForPage('/');
+
+        worker.requests[0].resolve('home');
+        worker.requests[1].resolve('home too');
+        await Promise.all([first, second]);
+
+        const opened = [await worker.open('/'), await worker.open('/')];
+        expect(opened).toContain('home');
+        expect(opened).toContain('home too');
+        expect(worker.requests).toHaveLength(2);
+    });
+
+    it('leaves the page of one window alone when another gets its own first', async () => {
+        const worker = startServiceWorker();
+        void worker.open('/');
+        void worker.open('/');
+        await vi.advanceTimersByTimeAsync(400);
+        const arrivals = [worker.waitForPage('/'), worker.waitForPage('/')];
+
+        worker.requests[0].resolve('home');
+        await Promise.race(arrivals);
+        expect(await worker.open('/')).toBe('home');
+
+        worker.requests[1].resolve('home too');
+        await Promise.all(arrivals);
+        expect(await worker.open('/')).toBe('home too');
+        expect(worker.requests).toHaveLength(2);
     });
 
     it('sends a new request when the user tries again', async () => {
