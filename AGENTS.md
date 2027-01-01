@@ -47,15 +47,17 @@ The server and the Mac app have separate versions. Add a line that users underst
 under *Unreleased* in `CHANGELOG.md` (server) or `macos/CHANGELOG.md` (Mac app) for
 every change they can notice.
 
-To release, give everything under *Unreleased* a version number and date, and merge that.
+To release, add a heading with the version number and date below *Unreleased*, so that its
+lines belong to the version and an empty *Unreleased* stays on top. Merge that.
 GitHub builds and tests it, waits for the owner's approval, and then publishes it and
 makes the tag (`v1.2.3` for the server, `mac-v1.2.3` for the Mac app). Never push those
 tags by hand.
 
 - Server: `release.yml` publishes the container images and a GitHub release.
 - Mac app: `mac-release.yml` publishes the signed app. Installed apps update to it.
-- If something else is merged before the approval, a new build waits instead. Approve
-  that one, and move lines that were added under *Unreleased* to the version first.
+- Only the newest build can be published. If something else is merged before the approval,
+  first move any lines it added under *Unreleased* to the version and merge that. Then
+  approve the build of the last merge.
 
 ## Commands
 
