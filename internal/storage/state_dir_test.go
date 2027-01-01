@@ -22,7 +22,7 @@ func TestThumbnailUsesStateRoot(t *testing.T) {
 		t.Fatalf("unexpected roots: root=%q stateRoot=%q", box.Root(), box.StateRoot())
 	}
 
-	relFolder, err := box.EnsurePersonalDir(1)
+	relFolder, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}

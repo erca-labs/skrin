@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"math"
 	"os"
 	"path"
@@ -345,6 +346,10 @@ func (s *Store) create(folderID, userID int64, folderRoot, dir, filename string,
 		}
 	}
 
+	if err := s.checkFreeName(folderRoot, cleanDir, validName); err != nil {
+		return Upload{}, err
+	}
+
 	s.reserveMu.Lock()
 	defer s.reserveMu.Unlock()
 
@@ -566,12 +571,12 @@ func (s *Store) Append(id string, expectedOffset int64, body io.Reader) (Upload,
 	return up, nil
 }
 
-// Finalize atomically moves a finished upload into folderRoot, suffixing if a file already exists.
+// Finalize atomically publishes a finished upload in folderRoot, suffixing if a file already exists.
 func (s *Store) Finalize(up Upload, folderRoot string) (string, error) {
 	return s.FinalizeWith(up, folderRoot, nil)
 }
 
-// FinalizeWith atomically moves a finished upload into folderRoot and runs onCommit
+// FinalizeWith atomically publishes a finished upload in folderRoot and runs onCommit
 // under the reservation lock before removing staging metadata.
 func (s *Store) FinalizeWith(up Upload, folderRoot string, onCommit func() error) (string, error) {
 	unlock := s.lock(up.ID)
@@ -610,30 +615,22 @@ func (s *Store) FinalizeWith(up Upload, folderRoot string, onCommit func() error
 		s.reserveMu.Lock()
 		defer s.reserveMu.Unlock()
 
-		finalRel := baseRel
-		finalDst := dst
-		if _, err := os.Lstat(finalDst); err == nil {
-			finalRel = nextFreeName(folderRoot, baseRel)
-			finalDst, err = s.box.Resolve(folderRoot, finalRel)
-			if err != nil {
-				return "", err
-			}
-		}
-
-		if err := os.Rename(binPath, finalDst); err != nil {
+		finalDst, err := storage.TakeName(dst, uploadSuffix, func(candidate string) error {
+			return storage.MoveNoReplace(binPath, candidate)
+		})
+		if err != nil {
 			return "", err
 		}
 		if onCommit != nil {
 			if err := onCommit(); err != nil {
-				_ = os.Rename(finalDst, binPath)
-
-				return "", err
+				// Back into staging, so the upload can be finished again.
+				return "", errors.Join(err, os.Rename(finalDst, binPath))
 			}
 		}
 		_ = os.Remove(metaPath)
 		dst = finalDst
 
-		return finalRel, nil
+		return path.Join(path.Dir(baseRel), filepath.Base(finalDst)), nil
 	}()
 	if err != nil {
 		return "", err
@@ -886,24 +883,31 @@ func validID(id string) bool {
 	return true
 }
 
-func nextFreeName(folderRoot, rel string) string {
-	dir := path.Dir(rel)
-	base := path.Base(rel)
-	ext := path.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-
-	for i := 2; i < 1000; i++ {
-		candidate := stem + " (" + strconv.Itoa(i) + ")" + ext
-		candRel := candidate
-		if dir != "." {
-			candRel = dir + "/" + candidate
-		}
-		if _, err := os.Lstat(filepath.Join(folderRoot, filepath.FromSlash(candRel))); os.IsNotExist(err) {
-			return candRel
-		}
+// uploadSuffix numbers the names beside a taken one: " (2)" to " (999)".
+func uploadSuffix(i int) string {
+	if i >= 1000 {
+		return ""
 	}
 
-	return rel
+	return " (" + strconv.Itoa(i) + ")"
+}
+
+// checkFreeName refuses an upload that would find no name, before its bytes are sent.
+// Finalizing settles the name, so other errors are left for it.
+func (s *Store) checkFreeName(folderRoot, dir, filename string) error {
+	target, err := s.box.Resolve(folderRoot, path.Join(dir, filename))
+	if err != nil {
+		return nil
+	}
+	_, err = storage.TakeName(target, uploadSuffix, func(candidate string) error {
+		if _, err := os.Lstat(candidate); err != nil {
+			return nil
+		}
+
+		return fs.ErrExist
+	})
+
+	return err
 }
 
 // Unfinished counts the uploads that haven't finished and the bytes they've

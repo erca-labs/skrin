@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, ChevronDown, Menu, Monitor, Moon, Search, Sun, X
 import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 
 import { Mark } from '../Mark';
-import { docHref } from './path';
+import { docHref, siteHref } from './path';
 import type { DocPage, DocSectionGroup } from './types';
 
 type ThemeMode = 'system' | 'light' | 'dark';
@@ -391,7 +391,7 @@ export function DocsShell({
                         <Menu size={20} strokeWidth={1.75} aria-hidden="true" />
                     </button>
 
-                    <a href="/" className="docs-brand" translate="no">
+                    <a href={siteHref()} className="docs-brand" translate="no">
                         <Mark />
                         <span>skrin</span>
                     </a>
@@ -413,7 +413,7 @@ export function DocsShell({
                         <kbd>⌘K</kbd>
                     </button>
 
-                    <a href="/" className="docs-header-link">
+                    <a href={siteHref()} className="docs-header-link">
                         Overview
                     </a>
 
@@ -522,7 +522,7 @@ export function DocsShell({
 
                         <footer className="docs-footer">
                             <p>Free and open source, AGPL-3.0.</p>
-                            <a href="/">Back to overview</a>
+                            <a href={siteHref()}>Back to overview</a>
                         </footer>
                     </article>
                 </main>

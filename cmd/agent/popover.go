@@ -1,9 +1,14 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -115,7 +120,67 @@ func (rs *runtimeState) snapshot() map[string]any {
 	}
 }
 
-func newPopoverHandler(state *runtimeState, actions folderActions) http.Handler {
+type popoverServer struct {
+	host         string
+	passwordPath string
+	srv          *http.Server
+}
+
+// servePopover binds the port before writing the password, so an agent that
+// can't serve never replaces the password of the one that does.
+func servePopover(addr *net.TCPAddr, dir string, state *runtimeState, actions folderActions) (*popoverServer, error) {
+	listener, err := net.ListenTCP("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	host := listener.Addr().String()
+	passwordPath := filepath.Join(dir, "popover-"+host+".password")
+	password, err := writePopoverPassword(passwordPath)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	srv := &http.Server{Handler: newPopoverHandler(state, actions, host, password)}
+	go func() {
+		if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "skrin-agent: status API stopped: %v\n", err)
+		}
+	}()
+	return &popoverServer{host: host, passwordPath: passwordPath, srv: srv}, nil
+}
+
+// Close removes the password while the port is still held, then stops serving.
+func (p *popoverServer) Close() {
+	_ = os.Remove(p.passwordPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = p.srv.Shutdown(ctx)
+}
+
+// Publish a fresh, user-only credential after binding the listener. Rename
+// replaces stale files without inheriting their permissions or following links.
+func writePopoverPassword(path string) (string, error) {
+	f, err := os.CreateTemp(filepath.Dir(path), ".popover-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(f.Name())
+	password := rand.Text()
+	_, err = f.WriteString(password)
+	closeErr := f.Close()
+	if err != nil {
+		return "", err
+	}
+	if closeErr != nil {
+		return "", closeErr
+	}
+	if err := os.Rename(f.Name(), path); err != nil {
+		return "", err
+	}
+	return password, nil
+}
+
+func newPopoverHandler(state *runtimeState, actions folderActions, host, password string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /api/status", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -314,7 +379,24 @@ func newPopoverHandler(state *runtimeState, actions folderActions) http.Handler 
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		_ = popoverTpl.Execute(w, state.snapshot())
 	})
-	return mux
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Frame-Options", "DENY")
+		// Browsers can send cached Basic credentials automatically.
+		origins := r.Header.Values("Origin")
+		if r.Host != host || len(origins) > 1 || (len(origins) == 1 && origins[0] != "http://"+host) ||
+			(r.Method == http.MethodPost && r.Header.Get("X-Skrin-Request") != "1") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		user, pass, ok := r.BasicAuth()
+		if !ok || user != "skrin" || password == "" || subtle.ConstantTimeCompare([]byte(pass), []byte(password)) != 1 {
+			w.Header().Set("WWW-Authenticate", `Basic realm="Skrin"`)
+			http.Error(w, "authentication required", http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
 }
 
 var popoverTpl = template.Must(template.New("popover").Parse(`<!doctype html>
@@ -361,7 +443,7 @@ button.primary,a.primary{background:var(--primary);color:var(--pfg);border-color
 const btn = document.getElementById('toggle');
 const paused = {{if .paused}}true{{else}}false{{end}};
 btn.addEventListener('click', async () => {
-  await fetch('/api/pause', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ paused: !paused }) });
+  await fetch('/api/pause', { method: 'POST', headers: {'X-Skrin-Request':'1','Content-Type':'application/json'}, body: JSON.stringify({ paused: !paused }) });
   location.reload();
 });
 </script>

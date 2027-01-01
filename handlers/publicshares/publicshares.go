@@ -323,6 +323,8 @@ func DropCreate(r *web.Request) *web.Response {
 			return tusError(http.StatusInsufficientStorage, "Not enough free disk space on the server to receive this file. Let the owner know and try again later.")
 		case errors.Is(err, storage.ErrInvalidName), errors.Is(err, storage.ErrInvalidPath):
 			return tusError(http.StatusBadRequest, "Invalid filename.")
+		case errors.Is(err, storage.ErrNoFreeName):
+			return dropFinalizeError(err)
 		default:
 			return web.Fail(err)
 		}
@@ -330,7 +332,7 @@ func DropCreate(r *web.Request) *web.Response {
 
 	if up.Length == 0 {
 		if err := finalizeDropUpload(r, svc, share.ID, up, root); err != nil {
-			return web.Fail(err)
+			return dropFinalizeError(err)
 		}
 	}
 
@@ -409,7 +411,7 @@ func DropPatch(r *web.Request) *web.Response {
 			return web.Fail(err)
 		}
 		if err := finalizeDropUpload(r, svc, share.ID, up, root); err != nil {
-			return web.Fail(err)
+			return dropFinalizeError(err)
 		}
 	}
 
@@ -519,6 +521,15 @@ func finalizeDropUpload(r *web.Request, svc *services.Services, shareID int64, u
 	})
 
 	return err
+}
+
+// dropFinalizeError isn't a 409, which the client reads as an offset mismatch.
+func dropFinalizeError(err error) *web.Response {
+	if errors.Is(err, storage.ErrNoFreeName) {
+		return tusError(http.StatusUnprocessableEntity, "There are too many files with this name here. Rename the file, then try again.")
+	}
+
+	return web.Fail(err)
 }
 
 func unlockedKey(slug string) string {

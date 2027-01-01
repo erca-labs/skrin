@@ -11,12 +11,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"time"
 )
@@ -223,7 +223,7 @@ func cmdPair(args []string) error {
 	}
 
 	fmt.Printf("Connected %s to %s (%d folders mapped under %s).\n", cfg.DeviceName, cfg.Server, len(cfg.Folders), cfg.SyncDir)
-	fmt.Println("Run `skrin-agent run` to start syncing and open http://127.0.0.1:47190 for status.")
+	fmt.Println("Run `skrin-agent run` to start syncing. It prints how to open the status page.")
 	return nil
 }
 
@@ -270,7 +270,7 @@ func cmdAddFolder(args []string) error {
 
 func cmdRun(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
-	popoverAddr := fs.String("listen", defaultPopoverAddr, "Local status popover address")
+	popoverAddr := fs.String("listen", defaultPopoverAddr, "Loopback status popover address")
 	stBin := fs.String("syncthing-bin", "", "Path to syncthing binary (defaults to PATH)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -281,6 +281,14 @@ func cmdRun(args []string) error {
 		return err
 	}
 
+	addr, err := net.ResolveTCPAddr("tcp", *popoverAddr)
+	if err != nil || !addr.IP.IsLoopback() {
+		return errors.New("listen address must be loopback")
+	}
+	config, err := configPath()
+	if err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -302,247 +310,37 @@ func cmdRun(args []string) error {
 		serverURL:  cfg.Server,
 		deviceName: cfg.DeviceName,
 		syncDir:    cfg.SyncDir,
-		folders:    cfg.Folders,
+		folders:    append([]folderMapping(nil), cfg.Folders...),
 	}
+	a := &agent{cfg: cfg, st: st, state: state}
 
-	var cfgMu sync.Mutex
-
-	reconcile := func() {
-		cfgMu.Lock()
-		snapshot := cfg
-		cfgMu.Unlock()
-
-		updated, err := syncWithServer(ctx, &snapshot, st)
-		if err != nil {
-			state.mu.Lock()
-			state.connected = false
-			state.lastError = err.Error()
-			state.mu.Unlock()
-			state.notify()
-			return
-		}
-		cfgMu.Lock()
-		cfg = updated
-		foldersCopy := append([]folderMapping(nil), updated.Folders...)
-		cfgMu.Unlock()
-
-		state.mu.Lock()
-		state.connected = true
-		state.lastError = ""
-		state.lastSyncedAt = time.Now().UTC()
-		state.folders = foldersCopy
-		if state.progress != nil {
-			active := make(map[string]bool, len(foldersCopy))
-			for _, f := range foldersCopy {
-				if f.Path != "" && f.FolderID != "" {
-					active[f.FolderID] = true
-				}
-			}
-			for fid := range state.progress {
-				if !active[fid] {
-					delete(state.progress, fid)
-				}
-			}
-		}
-		state.mu.Unlock()
-		state.notify()
-	}
-
-	reconcile()
-
-	setFolderSnapshot := func(folders []folderMapping) {
-		state.mu.Lock()
-		state.folders = append([]folderMapping(nil), folders...)
-		state.mu.Unlock()
-		state.notify()
-	}
+	// A failed check is shown in the status and tried again a minute later.
+	_ = a.check(ctx)
 
 	actions := folderActions{
-		OnPause: func(paused bool) error {
-			cfgMu.Lock()
-			folders := append([]folderMapping(nil), cfg.Folders...)
-			cfgMu.Unlock()
-			for _, f := range folders {
-				if f.Path == "" {
-					continue
-				}
-				if err := st.SetPaused(ctx, f.FolderID, paused); err != nil {
-					return err
-				}
-			}
-			return nil
-		},
-		OnMap: func(id int64, rawPath string) error {
-			absPath, err := filepath.Abs(expandHome(rawPath))
-			if err != nil {
-				return err
-			}
-			if err := os.MkdirAll(absPath, 0o750); err != nil {
-				return err
-			}
-			if err := ensureDefaultIgnore(absPath); err != nil {
-				return err
-			}
-
-			cfgMu.Lock()
-			defer cfgMu.Unlock()
-
-			idx := -1
-			for i := range cfg.Folders {
-				if cfg.Folders[i].ID == id {
-					idx = i
-					break
-				}
-			}
-			if idx < 0 {
-				return fmt.Errorf("folder %d not found on this account", id)
-			}
-
-			cfg.Folders[idx].Path = absPath
-			if err := saveConfig(cfg); err != nil {
-				return err
-			}
-			if st != nil && st.Ping(ctx) && cfg.ServerDeviceID != "" {
-				_ = st.EnsureDevice(ctx, cfg.ServerDeviceID, "Skrin Server", resolveServerAddresses(cfg.ServerAddresses, cfg.Server))
-				f := cfg.Folders[idx]
-				if err := st.EnsureFolder(ctx, f.FolderID, f.Name, f.Path, cfg.ServerDeviceID, f.Role); err != nil {
-					return err
-				}
-			}
-			setFolderSnapshot(cfg.Folders)
-			return nil
-		},
-		OnCreate: func(name, kind, rawPath string) error {
-			absPath, err := filepath.Abs(expandHome(rawPath))
-			if err != nil {
-				return err
-			}
-			if err := os.MkdirAll(absPath, 0o750); err != nil {
-				return err
-			}
-			if err := ensureDefaultIgnore(absPath); err != nil {
-				return err
-			}
-
-			cfgMu.Lock()
-			server := cfg.Server
-			token := cfg.DeviceToken
-			cfgMu.Unlock()
-
-			created, err := createRemoteFolder(ctx, server, token, name, kind)
-			if err != nil {
-				return err
-			}
-			created.Path = absPath
-
-			cfgMu.Lock()
-			cfg.Folders = append(cfg.Folders, created)
-			serverDeviceID := cfg.ServerDeviceID
-			serverAddrs := resolveServerAddresses(cfg.ServerAddresses, cfg.Server)
-			err = saveConfig(cfg)
-			folders := append([]folderMapping(nil), cfg.Folders...)
-			cfgMu.Unlock()
-			if err != nil {
-				return err
-			}
-			if st != nil && st.Ping(ctx) && serverDeviceID != "" {
-				_ = st.EnsureDevice(ctx, serverDeviceID, "Skrin Server", serverAddrs)
-				if err := st.EnsureFolder(ctx, created.FolderID, created.Name, created.Path, serverDeviceID, created.Role); err != nil {
-					return err
-				}
-			}
-			setFolderSnapshot(folders)
-			return nil
-		},
-		OnUnmap: func(id int64) error {
-			cfgMu.Lock()
-			defer cfgMu.Unlock()
-
-			idx := -1
-			for i := range cfg.Folders {
-				if cfg.Folders[i].ID == id {
-					idx = i
-					break
-				}
-			}
-			if idx < 0 {
-				return fmt.Errorf("folder %d not found on this account", id)
-			}
-			folderID := cfg.Folders[idx].FolderID
-			cfg.Folders[idx].Path = ""
-			if err := saveConfig(cfg); err != nil {
-				return err
-			}
-			if st != nil && st.Ping(ctx) {
-				if err := st.RemoveFolder(ctx, folderID); err != nil {
-					return err
-				}
-			}
-			setFolderSnapshot(cfg.Folders)
-			return nil
-		},
-		OnDelete: func(id int64) error {
-			cfgMu.Lock()
-			server := cfg.Server
-			token := cfg.DeviceToken
-			var folderID string
-			for _, f := range cfg.Folders {
-				if f.ID == id {
-					folderID = f.FolderID
-					break
-				}
-			}
-			cfgMu.Unlock()
-
-			if err := deleteRemoteFolder(ctx, server, token, id); err != nil {
-				return err
-			}
-			if st != nil && st.Ping(ctx) && folderID != "" {
-				if err := st.RemoveFolder(ctx, folderID); err != nil {
-					return err
-				}
-			}
-
-			cfgMu.Lock()
-			next := make([]folderMapping, 0, len(cfg.Folders))
-			for _, f := range cfg.Folders {
-				if f.ID != id {
-					next = append(next, f)
-				}
-			}
-			cfg.Folders = next
-			err := saveConfig(cfg)
-			cfgMu.Unlock()
-			if err != nil {
-				return err
-			}
-			setFolderSnapshot(next)
-			return nil
-		},
+		OnPause:  func(paused bool) error { return a.pause(ctx, paused) },
+		OnMap:    func(id int64, path string) error { return a.mapFolder(ctx, id, path) },
+		OnCreate: func(name, kind, path string) error { return a.createFolder(ctx, name, kind, path) },
+		OnUnmap:  func(id int64) error { return a.unmapFolder(ctx, id) },
+		OnDelete: func(id int64) error { return a.deleteFolder(ctx, id) },
 	}
 
-	popSrv := &http.Server{
-		Addr:    *popoverAddr,
-		Handler: newPopoverHandler(state, actions),
+	// The status API is optional: a busy port must not stop the backup.
+	popover, err := servePopover(addr, filepath.Dir(config), state, actions)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "skrin-agent: syncing without the status API on %s: %v\n", addr, err)
+		fmt.Printf("skrin-agent running for %s (no status UI)\n", cfg.DeviceName)
+	} else {
+		defer popover.Close()
+		fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, popover.host)
+		fmt.Printf("Status login: skrin (password in %s)\n", popover.passwordPath)
 	}
-	go func() {
-		_ = popSrv.ListenAndServe()
-	}()
-	defer func() {
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = popSrv.Shutdown(shutCtx)
-	}()
-
-	fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, *popoverAddr)
 
 	refreshProgress := func(onlyFolder string) {
 		if st == nil || !st.Ping(ctx) {
 			return
 		}
-		cfgMu.Lock()
-		folders := append([]folderMapping(nil), cfg.Folders...)
-		cfgMu.Unlock()
+		folders := a.folders()
 
 		updates := make(map[string]folderProgress)
 		for _, f := range folders {
@@ -666,137 +464,13 @@ func cmdRun(args []string) error {
 		case <-ctx.Done():
 			return nil
 		case <-reconcileNow:
-			reconcile()
+			_ = a.check(ctx)
 			refreshProgress("")
 		case <-ticker.C:
-			reconcile()
+			_ = a.check(ctx)
 			refreshProgress("")
 		}
 	}
-}
-
-func syncWithServer(ctx context.Context, cfg *agentConfig, st *localSyncthing) (agentConfig, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, cfg.Server+"/api/agent/status", nil)
-	if err != nil {
-		return *cfg, err
-	}
-	req.Header.Set("Authorization", "Bearer "+cfg.DeviceToken)
-
-	client := &http.Client{Timeout: 10 * time.Second}
-	res, err := client.Do(req)
-	if err != nil {
-		return *cfg, err
-	}
-	defer func() { _ = res.Body.Close() }()
-	if res.StatusCode != http.StatusOK {
-		return *cfg, fmt.Errorf("status returned %d", res.StatusCode)
-	}
-
-	rawBody, err := io.ReadAll(res.Body)
-	if err != nil {
-		return *cfg, err
-	}
-
-	var body struct {
-		DeviceName      string              `json:"device_name"`
-		ServerDeviceID  string              `json:"server_device_id"`
-		ServerAddresses []string            `json:"server_addresses"`
-		SyncOptions     *syncNetworkOptions `json:"sync_options"`
-		Folders         []folderMapping     `json:"folders"`
-	}
-	if err := json.Unmarshal(rawBody, &body); err != nil {
-		return *cfg, err
-	}
-	if body.Folders == nil {
-		return *cfg, errors.New("status response missing folders list")
-	}
-	for _, f := range body.Folders {
-		if f.ID <= 0 || strings.TrimSpace(f.FolderID) == "" {
-			return *cfg, errors.New("status response contained invalid folder entry")
-		}
-	}
-
-	prevFolders := cfg.Folders
-	next := *cfg
-	if body.ServerDeviceID != "" {
-		next.ServerDeviceID = body.ServerDeviceID
-	}
-	next.ServerAddresses = resolveServerAddresses(body.ServerAddresses, next.Server)
-	if body.SyncOptions != nil {
-		next.SyncOptions = *body.SyncOptions
-	}
-	next.Folders = mergeFolderPaths(prevFolders, body.Folders)
-
-	if st != nil && st.Ping(ctx) {
-		if err := st.EnsureOptions(ctx, next.SyncOptions); err != nil && !isAgentNotFound(err) {
-			fmt.Fprintf(os.Stderr, "skrin-agent: ensure syncthing options: %v\n", err)
-		}
-		if id, err := st.DeviceID(ctx); err == nil && id != "" && id != next.EngineDeviceID {
-			next.EngineDeviceID = id
-		}
-
-		activeMapped := make(map[string]bool, len(next.Folders))
-		for _, f := range next.Folders {
-			if f.Path != "" && f.FolderID != "" {
-				activeMapped[f.FolderID] = true
-			}
-		}
-		prevMapped := make(map[string]bool, len(prevFolders))
-		for _, f := range prevFolders {
-			if f.Path != "" && f.FolderID != "" {
-				prevMapped[f.FolderID] = true
-			}
-		}
-
-		if configured, err := st.ListFolders(ctx); err == nil {
-			for _, fid := range configured {
-				if (strings.HasPrefix(fid, "skrin-") || prevMapped[fid]) && !activeMapped[fid] {
-					if err := st.RemoveFolder(ctx, fid); err != nil {
-						fmt.Fprintf(os.Stderr, "skrin-agent: remove folder %s: %v\n", fid, err)
-					}
-				}
-			}
-		} else {
-			for fid := range prevMapped {
-				if !activeMapped[fid] {
-					if err := st.RemoveFolder(ctx, fid); err != nil {
-						fmt.Fprintf(os.Stderr, "skrin-agent: remove folder %s: %v\n", fid, err)
-					}
-				}
-			}
-		}
-
-		if next.ServerDeviceID != "" {
-			if err := st.EnsureDevice(ctx, next.ServerDeviceID, "Skrin Server", next.ServerAddresses); err != nil {
-				fmt.Fprintf(os.Stderr, "skrin-agent: ensure server device: %v\n", err)
-			}
-			for _, f := range next.Folders {
-				if f.Path == "" {
-					continue
-				}
-				if err := st.EnsureFolder(ctx, f.FolderID, f.Name, f.Path, next.ServerDeviceID, f.Role); err != nil {
-					fmt.Fprintf(os.Stderr, "skrin-agent: ensure folder %s: %v\n", f.FolderID, err)
-					continue
-				}
-				if err := st.ScanUnwatched(ctx, f.FolderID); err != nil {
-					fmt.Fprintf(os.Stderr, "skrin-agent: scan folder %s: %v\n", f.FolderID, err)
-				}
-			}
-		}
-	}
-
-	hbPayload, _ := json.Marshal(map[string]string{"engine_device_id": next.EngineDeviceID})
-	hbReq, err := http.NewRequestWithContext(ctx, http.MethodPost, next.Server+"/api/agent/heartbeat", bytes.NewReader(hbPayload))
-	if err == nil {
-		hbReq.Header.Set("Authorization", "Bearer "+next.DeviceToken)
-		hbReq.Header.Set("Content-Type", "application/json")
-		if hbRes, err := client.Do(hbReq); err == nil {
-			_ = hbRes.Body.Close()
-		}
-	}
-
-	_ = saveConfig(next)
-	return next, nil
 }
 
 func mergeFolderPaths(existing, remote []folderMapping) []folderMapping {

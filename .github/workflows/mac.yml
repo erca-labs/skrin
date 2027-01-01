@@ -1,9 +1,17 @@
 name: Mac app
 
 on:
+    pull_request:
+        paths:
+            - 'macos/**'
+            - 'cmd/agent/**'
+            - 'go.mod'
+            - 'go.sum'
+            - 'scripts/build-macos-app.sh'
+            - '.github/workflows/mac.yml'
     push:
         branches:
-            - '**'
+            - main
         tags:
             - 'v*'
         paths:
@@ -16,7 +24,7 @@ on:
 
 concurrency:
     group: mac-${{ github.ref }}
-    cancel-in-progress: ${{ github.ref_type == 'branch' }}
+    cancel-in-progress: ${{ github.ref_type == 'branch' || github.event_name == 'pull_request' }}
 
 # Writing is for publishing a release.
 permissions:
@@ -25,7 +33,7 @@ permissions:
 jobs:
     build:
         # Needs Xcode 26 or later: the app only gets Liquid Glass when it is built with that SDK.
-        runs-on: macos-26
+        runs-on: blacksmith-6vcpu-macos-26
         timeout-minutes: 30
         env:
             RELEASE: ${{ github.ref_type == 'tag' }}
@@ -34,6 +42,8 @@ jobs:
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
+              with:
+                  filter: blob:none
 
             - name: Install Go
               uses: actions/setup-go@v5
@@ -100,5 +110,19 @@ jobs:
                       --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" \
                       release
                   grep -q 'sparkle:edSignature=' release/appcast.xml
+                  # The Release workflow publishes the container for the same tag.
+                  cat > notes.md <<NOTES
+                  ## Server
+
+                  \`\`\`bash
+                  docker pull ghcr.io/erca-labs/skrin:$GITHUB_REF_NAME
+                  \`\`\`
+
+                  The [Docker Compose guide](https://erca-labs.github.io/skrin/docs/setup/docker/) shows how to set it up.
+
+                  ## Mac app
+
+                  Download \`Skrin.dmg\` below. An app that's already installed updates itself.
+                  NOTES
                   gh release create "$GITHUB_REF_NAME" dist/Skrin.dmg release/Skrin.zip release/appcast.xml \
-                      --repo "$GITHUB_REPOSITORY" --verify-tag --title "Skrin ${GITHUB_REF_NAME#v}" --notes "Skrin for Mac."
+                      --repo "$GITHUB_REPOSITORY" --verify-tag --title "Skrin ${GITHUB_REF_NAME#v}" --notes-file notes.md

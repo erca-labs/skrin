@@ -2,12 +2,13 @@ name: CI
 
 on:
     pull_request:
+    merge_group:
     push:
         branches:
             - main
 
-# A new commit on a pull request cancels that branch's run. Runs on main get a group per
-# commit, so every merge keeps its own full run.
+# A new commit on a pull request cancels that branch's run. Runs on main and
+# merge_group get a group per commit, so every merge keeps its own full run.
 concurrency:
     group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
     cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -16,12 +17,15 @@ permissions:
     contents: read
 
 jobs:
-    check:
+    # All small checks folded into one job that runs every check and lists every failure.
+    checks:
         runs-on: ubuntu-latest
-        timeout-minutes: 20
+        timeout-minutes: 5
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
+              with:
+                  filter: blob:none
 
             - name: Install Go
               uses: actions/setup-go@v5
@@ -34,41 +38,120 @@ jobs:
                   node-version: '22'
                   cache: npm
 
-            - name: Set up Docker Buildx
-              uses: docker/setup-buildx-action@v3
+            - name: Install Bun
+              uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.5.0
 
             - name: Install npm packages
               run: npm ci
+
+            - name: Run all small checks
+              run: |
+                  set +e
+                  failed=""
+                  run_check() {
+                      name="$1"
+                      budget_ms="$2"
+                      shift 2
+                      start="$(date +%s%3N)"
+                      echo "::group::$name"
+                      "$@"
+                      rc=$?
+                      dur_ms=$(( $(date +%s%3N) - start ))
+                      echo "::endgroup::"
+                      if [ "$rc" -ne 0 ]; then
+                          echo "FAIL  $name (${dur_ms}ms, exit $rc)"
+                          failed="$failed\n  - $name (exit $rc)"
+                      elif [ "$dur_ms" -gt "$budget_ms" ]; then
+                          echo "FAIL  $name (${dur_ms}ms exceeded budget ${budget_ms}ms)"
+                          failed="$failed\n  - $name (${dur_ms}ms > ${budget_ms}ms budget)"
+                      else
+                          echo "PASS  $name (${dur_ms}ms / ${budget_ms}ms)"
+                      fi
+                  }
+
+                  run_check "Go format (gofmt)" 5000 scripts/check-gofmt.sh
+                  run_check "Go vet" 30000 go vet ./...
+                  run_check "Frontend lint (bun lint)" 1000 bun lint --no-script --type-aware --max-warnings=0
+                  run_check "Frontend format (bun fmt)" 1000 bun fmt --no-script --check
+                  run_check "Frontend typecheck (bun check)" 5000 bun check --no-script
+                  run_check "Build frontend" 15000 npm run build
+                  run_check "Build Go binary" 15000 go build -o /tmp/skrin .
+                  run_check "Build agent binaries" 30000 sh scripts/build-agent.sh ci
+
+                  if [ -n "$failed" ]; then
+                      printf '\nFailed checks:%b\n' "$failed" >&2
+                      exit 1
+                  fi
+
+    frontend-tests:
+        runs-on: ubuntu-latest
+        timeout-minutes: 3
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+              with:
+                  filter: blob:none
+
+            - name: Install Node.js
+              uses: actions/setup-node@v4
+              with:
+                  node-version: '22'
+                  cache: npm
+
+            - name: Install Bun
+              uses: oven-sh/setup-bun@v2
+              with:
+                  bun-version: 1.5.0
+
+            - name: Install npm packages
+              run: npm ci
+
+            - name: Run frontend tests
+              run: |
+                  start="$(date +%s%3N)"
+                  bun test resources/js
+                  dur_ms=$(( $(date +%s%3N) - start ))
+                  echo "Frontend tests completed in ${dur_ms}ms (budget: 30000ms)"
+                  if [ "$dur_ms" -gt 30000 ]; then
+                      echo "Frontend tests exceeded 30000ms budget (${dur_ms}ms)" >&2
+                      exit 1
+                  fi
+
+    go-tests:
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+              with:
+                  filter: blob:none
+
+            - name: Install Go
+              uses: actions/setup-go@v5
+              with:
+                  go-version-file: go.mod
 
             - name: Create .env with an app key
               run: |
                   cp .env.example .env
                   sed -i "s|^APP_KEY=.*|APP_KEY=base64:$(head -c 32 /dev/urandom | base64)|" .env
 
-            - name: Check Go formatting
-              run: scripts/check-gofmt.sh
-
-            - name: Vet Go
-              run: go vet ./...
-
-            # vp check runs with typeAware and typeCheck enabled (vite.config.ts).
-            - name: Lint, format-check, and typecheck frontend
-              run: npm run check
-
-            - name: Run frontend tests
-              run: npm test
-
-            - name: Build frontend
-              run: npm run build
-
             - name: Run Go tests
               run: go test -timeout 5m ./...
 
-            - name: Build Go binary
-              run: go build -o /tmp/skrin .
+    docker-app:
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+              with:
+                  filter: blob:none
 
-            - name: Build agent binaries
-              run: sh scripts/build-agent.sh ci
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v3
 
             - name: Build the production image
               uses: docker/build-push-action@v6
@@ -83,6 +166,18 @@ jobs:
 
             - name: Boot the production image
               run: scripts/smoke-image.sh skrin:ci
+
+    docker-site:
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+              with:
+                  filter: blob:none
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v3
 
             - name: Build the landing page's image
               uses: docker/build-push-action@v6

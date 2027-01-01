@@ -14,7 +14,7 @@ func TestListAndSearchPutFoldersFirstAndNamesInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
