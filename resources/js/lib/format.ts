@@ -13,7 +13,7 @@ export function formatBytes(bytes: number): string {
     return `${value >= 10 ? value.toFixed(0) : value.toFixed(1)} ${units[index]}`;
 }
 
-export function formatDate(iso: string): string {
+export function formatDate(iso: string, now: Date = new Date()): string {
     const date = new Date(iso);
     if (Number.isNaN(date.getTime())) {
         return '';
@@ -22,7 +22,7 @@ export function formatDate(iso: string): string {
     return new Intl.DateTimeFormat('en-GB', {
         day: 'numeric',
         month: 'short',
-        year: date.getFullYear() === new Date().getFullYear() ? undefined : 'numeric',
+        year: date.getFullYear() === now.getFullYear() ? undefined : 'numeric',
     }).format(date);
 }
 
@@ -36,7 +36,7 @@ function isSameDay(a: Date, b: Date): boolean {
 export function formatUpdated(iso: string, now: Date = new Date()): string {
     const date = new Date(iso);
 
-    return isSameDay(date, now) ? `Today, ${timeOfDay.format(date)}` : formatDate(iso);
+    return isSameDay(date, now) ? `Today, ${timeOfDay.format(date)}` : formatDate(iso, now);
 }
 
 /** The same with the time of day for any date, to tell versions of one file apart: "27 Dec, 09:10". */
@@ -46,7 +46,7 @@ export function formatVersionDate(iso: string, now: Date = new Date()): string {
         return '';
     }
 
-    return `${isSameDay(date, now) ? 'Today' : formatDate(iso)}, ${timeOfDay.format(date)}`;
+    return `${isSameDay(date, now) ? 'Today' : formatDate(iso, now)}, ${timeOfDay.format(date)}`;
 }
 
 /** When a session was last used, in words: "Active 5 min ago", or a date once it's more than a day. */
@@ -83,7 +83,7 @@ function formatAgo(verb: string, iso: string, now: Date): string {
         return hours === 1 ? `${verb} 1 hour ago` : `${verb} ${hours} hours ago`;
     }
 
-    return `${verb} ${formatDate(iso)}`;
+    return `${verb} ${formatDate(iso, now)}`;
 }
 
 /** A date with the time of day, such as "28 Dec, 14:05". */
