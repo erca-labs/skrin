@@ -566,12 +566,12 @@ func (s *Store) Append(id string, expectedOffset int64, body io.Reader) (Upload,
 	return up, nil
 }
 
-// Finalize atomically moves a finished upload into folderRoot, suffixing if a file already exists.
+// Finalize atomically publishes a finished upload in folderRoot, suffixing if a file already exists.
 func (s *Store) Finalize(up Upload, folderRoot string) (string, error) {
 	return s.FinalizeWith(up, folderRoot, nil)
 }
 
-// FinalizeWith atomically moves a finished upload into folderRoot and runs onCommit
+// FinalizeWith atomically publishes a finished upload in folderRoot and runs onCommit
 // under the reservation lock before removing staging metadata.
 func (s *Store) FinalizeWith(up Upload, folderRoot string, onCommit func() error) (string, error) {
 	unlock := s.lock(up.ID)
@@ -610,17 +610,8 @@ func (s *Store) FinalizeWith(up Upload, folderRoot string, onCommit func() error
 		s.reserveMu.Lock()
 		defer s.reserveMu.Unlock()
 
-		finalRel := baseRel
-		finalDst := dst
-		if _, err := os.Lstat(finalDst); err == nil {
-			finalRel = nextFreeName(folderRoot, baseRel)
-			finalDst, err = s.box.Resolve(folderRoot, finalRel)
-			if err != nil {
-				return "", err
-			}
-		}
-
-		if err := os.Rename(binPath, finalDst); err != nil {
+		finalRel, finalDst, err := publishUpload(binPath, baseRel, dst)
+		if err != nil {
 			return "", err
 		}
 		if onCommit != nil {
@@ -886,24 +877,33 @@ func validID(id string) bool {
 	return true
 }
 
-func nextFreeName(folderRoot, rel string) string {
-	dir := path.Dir(rel)
-	base := path.Base(rel)
+func publishUpload(binPath, rel, dst string) (string, string, error) {
+	base := filepath.Base(dst)
 	ext := path.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 
-	for i := 2; i < 1000; i++ {
-		candidate := stem + " (" + strconv.Itoa(i) + ")" + ext
-		candRel := candidate
-		if dir != "." {
-			candRel = dir + "/" + candidate
+	for i := 1; i < 1000; i++ {
+		candidateRel, candidateDst := rel, dst
+		if i > 1 {
+			name := stem + " (" + strconv.Itoa(i) + ")" + ext
+			candidateRel = path.Join(path.Dir(rel), name)
+			candidateDst = filepath.Join(filepath.Dir(dst), name)
 		}
-		if _, err := os.Lstat(filepath.Join(folderRoot, filepath.FromSlash(candRel))); os.IsNotExist(err) {
-			return candRel
+		// Link publishes the complete file atomically and cannot replace an existing
+		// entry, even when another writer claims the name concurrently.
+		if err := os.Link(binPath, candidateDst); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return "", "", err
 		}
+		if err := os.Remove(binPath); err != nil {
+			return "", "", errors.Join(err, os.Remove(candidateDst))
+		}
+		return candidateRel, candidateDst, nil
 	}
 
-	return rel
+	return "", "", errors.New("no available filename for upload")
 }
 
 // Unfinished counts the uploads that haven't finished and the bytes they've

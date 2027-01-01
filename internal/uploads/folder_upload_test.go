@@ -3,6 +3,7 @@ package uploads_test
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,6 +13,44 @@ import (
 	"app/internal/storage"
 	"app/internal/uploads"
 )
+
+func TestFinalizeRejectsExhaustedNamesAndKeepsUpload(t *testing.T) {
+	store, root := newFolderStore(t)
+	for i := 1; i < 1000; i++ {
+		name := "note.txt"
+		if i > 1 {
+			name = fmt.Sprintf("note (%d).txt", i)
+		}
+		if err := os.WriteFile(filepath.Join(root, name), []byte("existing"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	up, err := store.Create(1, 1, root, "", "note.txt", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rel, err := store.FinalizeWith(up, root, func() error {
+		t.Error("commit ran without an available filename")
+		return nil
+	}); err == nil || rel != "" {
+		t.Fatalf("FinalizeWith = (%q, %v), want a filename collision error", rel, err)
+	}
+	if got, err := os.ReadFile(filepath.Join(root, "note.txt")); err != nil || string(got) != "existing" {
+		t.Fatalf("existing file = (%q, %v), want unchanged content", got, err)
+	}
+	if _, err := store.Get(up.ID); err != nil {
+		t.Fatalf("failed finalization lost the staged upload: %v", err)
+	}
+
+	const freed = "note (999).txt"
+	if err := os.Remove(filepath.Join(root, freed)); err != nil {
+		t.Fatal(err)
+	}
+	if rel, err := store.Finalize(up, root); err != nil || rel != freed {
+		t.Fatalf("retry Finalize = (%q, %v), want (%q, nil)", rel, err, freed)
+	}
+}
 
 func newFolderStore(t *testing.T) (*uploads.Store, string) {
 	t.Helper()
