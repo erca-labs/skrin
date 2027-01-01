@@ -1,0 +1,72 @@
+name: Mac app release
+
+# Publishes a new version of the Mac app when its number in macos/CHANGELOG.md is merged. It is built and signed, and
+# waits for approval. Installed apps update themselves to what is published here.
+#
+# Every merge looks for a new version, so that a fix for a failed release is built without touching the changelog again.
+on:
+    push:
+        branches:
+            - main
+
+permissions:
+    contents: read
+
+jobs:
+    version:
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        outputs:
+            version: ${{ steps.look.outputs.version }}
+            tag: ${{ steps.look.outputs.tag }}
+            new: ${{ steps.look.outputs.new }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+
+            - name: Look for a new version
+              id: look
+              run: |
+                  scripts/new-release.sh macos/CHANGELOG.md mac-v > found
+                  tee -a "$GITHUB_OUTPUT" < found
+
+    build:
+        needs: version
+        if: needs.version.outputs.new == 'true'
+        uses: ./.github/workflows/mac.yml
+        with:
+            version: ${{ needs.version.outputs.version }}
+            tag: ${{ needs.version.outputs.tag }}
+        secrets: inherit
+
+    publish:
+        needs: [version, build]
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        environment: Release # Waits for approval.
+        permissions:
+            actions: read # To see that the environment asks for approval.
+            contents: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            VERSION: ${{ needs.version.outputs.version }}
+            TAG: ${{ needs.version.outputs.tag }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+
+            - name: Check the approval
+              run: scripts/check-release-approval.sh "$TAG" "$GITHUB_SHA"
+
+            - name: Download the app
+              uses: actions/download-artifact@v4
+              with:
+                  name: mac-release
+                  path: release
+
+            # Installed apps and download buttons use the "latest" release, so it's always the Mac app's.
+            - name: Publish the release
+              run: |
+                  gh release create "$TAG" release/Skrin.dmg release/Skrin.zip release/appcast.xml \
+                      --target "$GITHUB_SHA" --latest --title "Skrin for Mac $VERSION" --notes-file release/notes.md

@@ -48,7 +48,7 @@ The icon comes from `resources/images/brand/app-icon.svg`. After changing that, 
 
 ## Release a new version
 
-The app has its own version numbers, apart from the server's. In [CHANGELOG.md](CHANGELOG.md), give the *Unreleased* section the new number and today's date, and add an empty one above it. When that is on `main`, push a `mac-v*` tag, such as `mac-v0.3.9`. [mac.yml](../.github/workflows/mac.yml) builds and signs the app and publishes it as a release with those notes. Changes to the app on any branch are built too, but not published.
+The app has its own version numbers, apart from the server's. In [CHANGELOG.md](CHANGELOG.md), give the *Unreleased* section the new number and today's date, and add an empty one above it. When that is on `main`, [mac-release.yml](../.github/workflows/mac-release.yml) builds and signs the app and waits for approval on GitHub, where you can download it and try it first. Then it publishes the app with those notes and makes the tag, such as `mac-v0.3.9`. Never push that tag by hand. Changes to the app on any branch are built too, but not published.
 
 Releases are served directly from GitHub Releases:
 
