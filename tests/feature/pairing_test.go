@@ -501,3 +501,49 @@ func TestExplicitSyncthingAddressAndNetworkEnvOverrides(t *testing.T) {
 		t.Fatalf("unexpected server Syncthing options after opt-in: %#v", st.options)
 	}
 }
+
+func TestPairingTheSameMacAgainReplacesItsToken(t *testing.T) {
+	owner := tests.New(t)
+	owner.Post("/setup", url.Values{
+		"name":     {"Pat"},
+		"email":    {"pat@family.local"},
+		"password": {"correct horse battery"},
+	}).AssertRedirect("/")
+	api := owner.NewBrowser()
+
+	_, oldToken := pairTestDevice(t, owner, owner, "Pat MacBook", "PAT-MAC-1")
+	_, newToken := pairTestDevice(t, owner, owner, "Pat Studio", "PAT-MAC-1")
+
+	api.Do(agentRequest(t, api, http.MethodGet, "/api/agent/status", oldToken, nil)).AssertStatus(http.StatusUnauthorized)
+	status := api.Do(agentRequest(t, api, http.MethodGet, "/api/agent/status", newToken, nil)).AssertOK().JSON[struct {
+		DeviceName string `json:"device_name"`
+	}]()
+	if status.DeviceName != "Pat Studio" {
+		t.Fatalf("device name = %q, want the one from the last pairing", status.DeviceName)
+	}
+	owner.AssertDatabaseCount("devices", 1)
+}
+
+func TestPairingAMacThatBelongsToSomeoneElseIsRefused(t *testing.T) {
+	owner := peopleClient(t, t.TempDir(), nil)
+	setupOwner(t, owner)
+	alex := invitePerson(t, owner, "alex@family.local", "Alex", "alex password 123")
+	api := owner.NewBrowser()
+	alexDevice, alexToken := pairTestDevice(t, owner, alex, "Family Mac", "FAMILY-MAC-1")
+
+	code := owner.Post("/devices/pairings", url.Values{}).Prop[string]("pairingCode")
+	pair := map[string]string{"code": code, "name": "Family Mac", "engine_device_id": "FAMILY-MAC-1"}
+	reply := api.Do(agentRequest(t, api, http.MethodPost, "/api/pair", "", pair)).
+		AssertStatus(http.StatusConflict).JSON[struct {
+		Error string `json:"error"`
+	}]()
+	if want := "This Mac is paired to someone else. Remove it from their Devices page, then pair again."; reply.Error != want {
+		t.Fatalf("error = %q, want %q", reply.Error, want)
+	}
+	api.Do(agentRequest(t, api, http.MethodGet, "/api/agent/status", alexToken, nil)).AssertOK()
+
+	// The code still works once the Mac has been removed.
+	alex.Delete("/devices/" + itoa(alexDevice)).AssertRedirect("/devices")
+	api.Do(agentRequest(t, api, http.MethodPost, "/api/pair", "", pair)).AssertStatus(http.StatusCreated)
+	api.Do(agentRequest(t, api, http.MethodGet, "/api/agent/status", alexToken, nil)).AssertStatus(http.StatusUnauthorized)
+}

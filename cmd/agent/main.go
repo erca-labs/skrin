@@ -172,6 +172,12 @@ func cmdPair(args []string) error {
 
 	body, _ := io.ReadAll(res.Body)
 	if res.StatusCode != http.StatusCreated {
+		var refused struct {
+			Error string `json:"error"`
+		}
+		if json.Unmarshal(body, &refused) == nil && refused.Error != "" {
+			return errors.New(refused.Error)
+		}
 		return fmt.Errorf("pairing failed (%d): %s", res.StatusCode, strings.TrimSpace(string(body)))
 	}
 

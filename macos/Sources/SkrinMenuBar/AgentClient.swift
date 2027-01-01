@@ -209,6 +209,8 @@ final class AgentController: ObservableObject {
 
     private let apiBase = URL(string: "http://127.0.0.1:47190")!
     private var agentProcess: Process?
+    /// The agent stays stopped while this Mac is being paired.
+    private var isPairingNow = false
     private var eventTask: Task<Void, Never>?
     private lazy var eventSession: URLSession = {
         let cfg = URLSessionConfiguration.default
@@ -452,6 +454,7 @@ final class AgentController: ObservableObject {
     }
 
     func pair() async {
+        guard !isPairingNow else { return }
         let server = pairServer.trimmingCharacters(in: .whitespacesAndNewlines)
         let code = pairCode.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !server.isEmpty, !code.isEmpty else {
@@ -463,9 +466,19 @@ final class AgentController: ObservableObject {
             return
         }
 
+        isPairingNow = true
         isBusy = true
         errorMessage = nil
-        defer { isBusy = false }
+        defer {
+            isPairingNow = false
+            isBusy = false
+        }
+
+        // A running agent keeps its old token, and can save its old configuration over the new one.
+        guard await stopAgentForPairing() else {
+            errorMessage = "Could not stop sync on this Mac. Try again in a moment."
+            return
+        }
 
         let hostName = Host.current().localizedName ?? "Mac"
         do {
@@ -478,12 +491,15 @@ final class AgentController: ObservableObject {
             pairCode = ""
             isPaired = true
             showPairing = false
-            startAgentIfNeeded()
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            await refreshStatus()
         } catch {
             errorMessage = error.localizedDescription
         }
+
+        // Also after a failed pairing: a Mac that was paired before goes on syncing as it did.
+        isPairingNow = false
+        startAgentIfNeeded()
+        try? await Task.sleep(nanoseconds: 1_000_000_000)
+        await refreshStatus()
     }
 
     func handleDeepLink(_ url: URL) {
@@ -504,6 +520,7 @@ final class AgentController: ObservableObject {
     }
 
     func startAgentIfNeeded() {
+        guard !isPairingNow else { return }
         if let existing = agentProcess, existing.isRunning {
             return
         }
@@ -517,9 +534,13 @@ final class AgentController: ObservableObject {
         process.environment = Self.agentEnvironment()
         process.standardOutput = Pipe()
         process.standardError = Pipe()
-        process.terminationHandler = { [weak self] _ in
+        process.terminationHandler = { [weak self] ended in
+            let pid = ended.processIdentifier
             Task { @MainActor in
-                self?.agentProcess = nil
+                // A new agent may have been started since.
+                if self?.agentProcess?.processIdentifier == pid {
+                    self?.agentProcess = nil
+                }
             }
         }
 
@@ -538,20 +559,46 @@ final class AgentController: ObservableObject {
             process.terminate()
         }
         agentProcess = nil
+        Self.stopHelper()
+    }
 
-        // Wait for the helper inside this app to stop, also one left by an earlier launch.
-        // Otherwise an updated app would find the old helper still running and use that.
+    /// Returns false if the agent is still running after a while. Waits without blocking the menu.
+    private func stopAgentForPairing() async -> Bool {
+        let process = agentProcess
+        if let process, process.isRunning {
+            process.terminate()
+        }
+        guard await Task.detached(operation: { Self.stopHelper() }).value else { return false }
+
+        // The agent may also be one outside this app.
+        let deadline = Date().addingTimeInterval(8)
+        while let process, process.isRunning {
+            if Date() >= deadline { return false }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        agentProcess = nil
+        return true
+    }
+
+    /// Stops the helper inside this app, also one left by an earlier launch, and waits for it.
+    /// Otherwise an updated app would find the old helper still running and use that.
+    /// Returns false if it is still running after 8 seconds.
+    @discardableResult
+    private nonisolated static func stopHelper() -> Bool {
         let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/skrin-agent").path
         let pattern = "^" + NSRegularExpression.escapedPattern(for: helper)
-        Self.runTool("/usr/bin/pkill", ["-f", pattern])
+        runTool("/usr/bin/pkill", ["-f", pattern])
+
         let deadline = Date().addingTimeInterval(8)
-        while Date() < deadline, Self.runTool("/usr/bin/pgrep", ["-f", pattern]) {
+        while runTool("/usr/bin/pgrep", ["-f", pattern]) {
+            if Date() >= deadline { return false }
             usleep(100_000)
         }
+        return true
     }
 
     @discardableResult
-    private static func runTool(_ path: String, _ arguments: [String]) -> Bool {
+    private nonisolated static func runTool(_ path: String, _ arguments: [String]) -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = arguments
@@ -719,8 +766,12 @@ final class AgentController: ObservableObject {
                         continuation.resume()
                     } else {
                         let data = stderr.fileHandleForReading.readDataToEndOfFile()
-                        let message = String(data: data, encoding: .utf8)?
+                        var message = String(data: data, encoding: .utf8)?
                             .trimmingCharacters(in: .whitespacesAndNewlines)
+                        // The reason comes last, after anything Syncthing logged.
+                        if let text = message, let prefix = text.range(of: "skrin-agent: ", options: .backwards) {
+                            message = String(text[prefix.upperBound...])
+                        }
                         continuation.resume(throwing: NSError(
                             domain: "SkrinAgent",
                             code: Int(process.terminationStatus),

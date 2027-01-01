@@ -882,6 +882,30 @@ func TestCmdPairPersistsAddressesOptionsAndLegacyFallback(t *testing.T) {
 	}
 }
 
+func TestCmdPairShowsTheServersMessage(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	status, body := 0, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	for _, tt := range []struct {
+		status     int
+		body, want string
+	}{
+		{http.StatusConflict, `{"error":"This Mac is paired to someone else."}`, "This Mac is paired to someone else."},
+		{http.StatusBadGateway, "Bad gateway\n", "pairing failed (502): Bad gateway"},
+	} {
+		status, body = tt.status, tt.body
+		err := cmdPair([]string{"--server", srv.URL, "--code", "ABCD-1234", "--device-id", "MAC-PAIR-1"})
+		if err == nil || err.Error() != tt.want {
+			t.Errorf("pairing error = %v, want %q", err, tt.want)
+		}
+	}
+}
+
 func TestPopoverAccess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "password")
 	old, err := writePopoverPassword(path)

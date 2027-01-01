@@ -94,15 +94,18 @@ func Pair(r *web.Request) *web.Response {
 		name = token.DeviceName
 	}
 
-	device := models.Device{
+	device, err := saveDevice(r, models.Device{
 		UserID:         user.ID,
 		Name:           name,
 		Kind:           "mac",
 		EngineDeviceID: engineID,
 		TokenHash:      accounts.HashToken(deviceToken),
 		LastSeenAt:     &now,
+	})
+	if errors.Is(err, errPairedToSomeoneElse) {
+		return web.JSON(map[string]string{"error": "This Mac is paired to someone else. Remove it from their Devices page, then pair again."}).WithStatus(http.StatusConflict)
 	}
-	if err := model.Create(r, &device); err != nil {
+	if err != nil {
 		return web.Fail(err)
 	}
 	if err := model.Update(r, &token, db.Values{"used_at": now}); err != nil {
@@ -138,6 +141,31 @@ func Pair(r *web.Request) *web.Response {
 		"sync_options":     svc.Engine.NetworkOptions(),
 		"folders":          specs,
 	}).WithStatus(http.StatusCreated)
+}
+
+var errPairedToSomeoneElse = errors.New("the device is paired to someone else")
+
+// saveDevice adds a newly paired device. A Mac that the same person paired
+// before keeps its row and gets the new token, so the old one stops working.
+func saveDevice(r *web.Request, device models.Device) (models.Device, error) {
+	existing, err := model.Query[models.Device]().WhereEq("engine_device_id", device.EngineDeviceID).First(r)
+	if _, ok := errors.AsType[*db.NotFoundError](err); ok {
+		err := model.Create(r, &device)
+		return device, err
+	}
+	if err != nil {
+		return models.Device{}, err
+	}
+	if existing.UserID != device.UserID {
+		return models.Device{}, errPairedToSomeoneElse
+	}
+
+	err = model.Update(r, &existing, db.Values{
+		"name":         device.Name,
+		"token_hash":   device.TokenHash,
+		"last_seen_at": device.LastSeenAt,
+	})
+	return existing, err
 }
 
 func Status(r *web.Request) *web.Response {
