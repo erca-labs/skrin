@@ -61,11 +61,7 @@ self.addEventListener('fetch', (event) => {
 
     // /opening.html asks when its page has arrived. The answer is empty: the page comes with the reload after it.
     if (request.headers.has('X-Skrin-Opening')) {
-        const late = newest(addressOf(url), ({ awaited }) => !awaited);
-        if (late) {
-            late.awaited = true;
-        }
-        event.respondWith(Promise.resolve(late?.page).then(() => new Response(null, { status: 204 })));
+        event.respondWith(waitForLatePage(event.clientId, addressOf(url)));
         return;
     }
 
@@ -112,6 +108,23 @@ function newest(address, fits) {
     return [...latePages].filter((late) => late.address === address && fits(late)).pop();
 }
 
+async function waitForLatePage(clientId, address) {
+    const late = newest(address, ({ awaited }) => !awaited);
+    if (late) {
+        late.awaited = true;
+        await late.page;
+        // Without the window that waited for it, nobody reloads for this page. Kept, it could show up later in place
+        // of a newer one, or after someone else has signed in.
+        if (await self.clients.get(clientId)) {
+            late.ready = true;
+        } else {
+            latePages.delete(late);
+        }
+    }
+
+    return new Response(null, { status: 204 });
+}
+
 function fetchPage(request) {
     return fetch(request).catch(async () => (await caches.match(OFFLINE_URL)) || Response.error());
 }
@@ -124,13 +137,13 @@ async function openAppPage(event, url) {
     const address = addressOf(url);
     // One that hasn't arrived yet stays: another window may be waiting for it. If the user tried again instead, a new
     // request may get through sooner.
-    const arrived = newest(address, ({ at }) => at > 0);
-    if (arrived) {
-        latePages.delete(arrived);
-        return arrived.page;
+    const waitedFor = newest(address, ({ ready }) => ready);
+    if (waitedFor) {
+        latePages.delete(waitedFor);
+        return waitedFor.page;
     }
 
-    const late = { address, page: fetchPage(event.request), at: 0, awaited: false };
+    const late = { address, page: fetchPage(event.request), at: 0, awaited: false, ready: false };
     const opening = await Promise.race([
         late.page.then(() => undefined),
         new Promise((resolve) => setTimeout(resolve, OPENING_DELAY)).then(() => caches.match(OPENING_URL)),

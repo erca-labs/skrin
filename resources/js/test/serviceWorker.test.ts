@@ -16,7 +16,9 @@ function startServiceWorker() {
                 requests.push({ resolve, reject: () => reject(new TypeError('Load failed')) });
             }),
     );
+    const closed = new Set<string>();
     const scope = {
+        clients: { get: async (id: string) => (closed.has(id) ? undefined : { id }) },
         location: { origin },
         addEventListener: (type: string, listener: (event: unknown) => void) => listeners.set(type, listener),
     };
@@ -24,9 +26,10 @@ function startServiceWorker() {
     // eslint-disable-next-line no-new-func, typescript/no-implied-eval -- A service worker is a script, not a module.
     new Function('self', 'caches', 'fetch', source)(scope, caches, network);
 
-    const send = (path: string, { mode = 'navigate', headers = {} } = {}) => {
+    const send = (path: string, { mode = 'navigate', headers = {}, clientId = '' } = {}) => {
         let response: Promise<unknown> | undefined;
         listeners.get('fetch')?.({
+            clientId,
             request: { url: origin + path, method: 'GET', mode, headers: new Headers(headers) },
             respondWith: (answer: Promise<unknown>) => {
                 response = answer;
@@ -40,7 +43,10 @@ function startServiceWorker() {
     return {
         requests,
         open: (path: string) => send(path),
-        waitForPage: async (path: string) => send(path, { mode: 'cors', headers: { 'X-Skrin-Opening': '1' } }),
+        /** What the opening page in a window does. */
+        waitForPage: async (path: string, clientId = 'window') =>
+            send(path, { mode: 'cors', headers: { 'X-Skrin-Opening': '1' }, clientId }),
+        close: (clientId: string) => closed.add(clientId),
     };
 }
 
@@ -130,11 +136,41 @@ describe('service worker', () => {
         expect(await response).toBe('home');
     });
 
-    it('does not show a late page that was left for long', async () => {
+    it('throws a late page away when the window that waited for it is gone', async () => {
+        const worker = startServiceWorker();
+        void worker.open('/');
+        await vi.advanceTimersByTimeAsync(400);
+        const arrival = worker.waitForPage('/', 'first');
+
+        // The user tried again and got the page, or closed the window and someone else signed in.
+        worker.close('first');
+        worker.requests[0].resolve('old');
+        await arrival;
+
+        const response = worker.open('/');
+        worker.requests[1].resolve('new');
+        expect(await response).toBe('new');
+    });
+
+    it('throws a late page away when no window waited for it', async () => {
         const worker = startServiceWorker();
         void worker.open('/');
         await vi.advanceTimersByTimeAsync(400);
         worker.requests[0].resolve('old');
+        await vi.advanceTimersByTimeAsync(0);
+
+        const response = worker.open('/');
+        worker.requests[1].resolve('new');
+        expect(await response).toBe('new');
+    });
+
+    it('does not show a late page that was left for long', async () => {
+        const worker = startServiceWorker();
+        void worker.open('/');
+        await vi.advanceTimersByTimeAsync(400);
+        const arrival = worker.waitForPage('/');
+        worker.requests[0].resolve('old');
+        await arrival;
         await vi.advanceTimersByTimeAsync(11_000);
 
         const response = worker.open('/');
