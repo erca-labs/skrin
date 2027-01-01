@@ -419,7 +419,7 @@ func TestEnsureFolderRescansHourlyAndMovesOldFoldersToIt(t *testing.T) {
 			st := newLocalSyncthing(t.TempDir(), srv.URL, "k")
 
 			for range 2 {
-				if err := st.EnsureFolder(t.Context(), "skrin-1", "My files", dir, "SRV-1", "editor"); err != nil {
+				if err := st.EnsureFolder(t.Context(), "skrin-1", "My files", dir, "SRV-1", "editor", false); err != nil {
 					t.Fatal(err)
 				}
 			}

@@ -235,10 +235,6 @@ func newPopoverHandler(state *runtimeState, actions folderActions, host, passwor
 				return
 			}
 		}
-		state.mu.Lock()
-		state.paused = body.Paused
-		state.mu.Unlock()
-		state.notify()
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(state.snapshot())
 	})
