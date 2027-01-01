@@ -22,6 +22,7 @@ import (
 	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
+	"app/accounts"
 	"app/internal/pictures"
 	"app/internal/previews"
 	"app/internal/storage"
@@ -460,19 +461,7 @@ func loadShare(r *web.Request) (models.Share, models.Folder, bool, *web.Response
 	if share.IsExpired(date.Now(r)) || storage.HasHiddenPart(share.Path) {
 		return models.Share{}, models.Folder{}, false, web.Abort(http.StatusNotFound)
 	}
-	// Links made by someone who is blocked are paused until they're unblocked.
-	paused, err := model.Query[models.User]().WhereEq("id", share.CreatedBy).WhereNotNull("blocked_at").Exists(r)
-	if err != nil {
-		return models.Share{}, models.Folder{}, false, web.Fail(err)
-	}
-	if paused {
-		return models.Share{}, models.Folder{}, false, web.Abort(http.StatusNotFound)
-	}
-
-	folder, err := model.Query[models.Folder]().
-		WhereEq("id", share.FolderID).
-		WhereNull("deleted_at").
-		First(r)
+	maker, err := model.Query[models.User]().Find(r, share.CreatedBy)
 	if err != nil {
 		if _, ok := errors.AsType[*db.NotFoundError](err); ok {
 			return models.Share{}, models.Folder{}, false, web.Abort(http.StatusNotFound)
@@ -480,8 +469,25 @@ func loadShare(r *web.Request) (models.Share, models.Folder, bool, *web.Response
 
 		return models.Share{}, models.Folder{}, false, web.Fail(err)
 	}
+	// Links made by someone who is blocked are paused until they're unblocked.
+	if maker.BlockedAt != nil {
+		return models.Share{}, models.Folder{}, false, web.Abort(http.StatusNotFound)
+	}
 
-	return share, folder, true, nil
+	// A link gives no more access than its maker has to the folder right now.
+	access, err := accounts.FindAccessibleFolder(r, &maker, share.FolderID)
+	if err != nil {
+		if _, ok := errors.AsType[*db.NotFoundError](err); ok || errors.Is(err, accounts.ErrForbidden) {
+			return models.Share{}, models.Folder{}, false, web.Abort(http.StatusNotFound)
+		}
+
+		return models.Share{}, models.Folder{}, false, web.Fail(err)
+	}
+	if share.Mode == models.ShareModeDrop && !access.CanEdit() {
+		return models.Share{}, models.Folder{}, false, web.Abort(http.StatusNotFound)
+	}
+
+	return share, access.Folder, true, nil
 }
 
 func loadDropShare(r *web.Request) (models.Share, models.Folder, bool, *web.Response) {
