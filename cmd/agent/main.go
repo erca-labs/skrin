@@ -134,7 +134,7 @@ func cmdPair(args []string) error {
 	if err != nil {
 		return err
 	}
-	st := newLocalSyncthing(stHome, "http://127.0.0.1:8385", "")
+	st := newLocalSyncthing(stHome, "", "")
 
 	engID := strings.TrimSpace(*deviceID)
 	if engID == "" {
@@ -231,7 +231,6 @@ func cmdPair(args []string) error {
 		ServerAddresses: serverAddrs,
 		SyncOptions:     syncOpts,
 		SyncDir:         absSyncDir,
-		SyncthingURL:    "http://127.0.0.1:8385",
 		Folders:         mapped,
 	}
 	if err := saveConfig(cfg); err != nil {

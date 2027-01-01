@@ -31,6 +31,10 @@ const (
 	defaultStopGrace         = 5 * time.Second
 	maxLogLineBytes          = 64 * 1024
 	defaultSyncthingSyncPort = "22000"
+
+	// Earlier versions served Syncthing here, open to every account on the Mac.
+	openSyncthingURL = "http://127.0.0.1:8385"
+	oldStopTimeout   = 10 * time.Second
 )
 
 type syncNetworkOptions struct {
@@ -184,6 +188,8 @@ func (c *managedChild) exitSummary() string {
 
 type localSyncthing struct {
 	baseURL string
+	socket  string // set when Syncthing listens on a socket instead of baseURL
+	oldURL  string // where an earlier version may have left Syncthing running
 	apiKey  string
 	homeDir string
 	client  *http.Client
@@ -204,15 +210,30 @@ type localSyncthing struct {
 	configMu  sync.Mutex
 }
 
+// newLocalSyncthing serves Syncthing on a socket in homeDir, which only the
+// user can open, unless baseURL is an address of their own.
 func newLocalSyncthing(homeDir, baseURL, apiKey string) *localSyncthing {
-	if baseURL == "" {
-		baseURL = "http://127.0.0.1:8385"
+	baseURL = strings.TrimRight(baseURL, "/")
+	var socket, oldURL string
+	transport := http.DefaultTransport
+	if baseURL == "" || baseURL == openSyncthingURL {
+		// Syncthing only answers a local host name.
+		baseURL = "http://localhost"
+		socket = filepath.Join(homeDir, "gui.sock")
+		oldURL = openSyncthingURL
+		transport = &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+			},
+		}
 	}
 	return &localSyncthing{
-		baseURL:           strings.TrimRight(baseURL, "/"),
+		baseURL:           baseURL,
+		socket:            socket,
+		oldURL:            oldURL,
 		apiKey:            apiKey,
 		homeDir:           homeDir,
-		client:            &http.Client{Timeout: 5 * time.Second},
+		client:            &http.Client{Timeout: 5 * time.Second, Transport: transport},
 		logOut:            &syncWriter{w: os.Stderr},
 		initialBackoff:    defaultInitialBackoff,
 		maxBackoff:        defaultMaxBackoff,
@@ -297,14 +318,23 @@ func (s *localSyncthing) startChild(ctx context.Context, binary string) (*manage
 
 	apiKey := s.apiKey
 	addr := strings.TrimPrefix(strings.TrimPrefix(s.baseURL, "http://"), "https://")
+	if s.socket != "" {
+		// The folder is what keeps other accounts away from the socket.
+		if err := os.Chmod(s.homeDir, 0o700); err != nil {
+			return nil, err
+		}
+		stopOldSyncthing(ctx, s.oldURL, apiKey)
+		addr = (&url.URL{Scheme: "unix", Path: s.socket}).String()
+	}
 	cmd := exec.Command(resolved,
 		"serve",
 		"--no-browser",
 		"--no-upgrade",
 		"--home="+s.homeDir,
 		"--gui-address="+addr,
-		"--gui-apikey="+apiKey,
 	)
+	// Every account can read the command line, but not the environment.
+	cmd.Env = append(os.Environ(), "STGUIAPIKEY="+apiKey)
 	cmd.WaitDelay = 2 * time.Second
 
 	stdoutW := newSyncthingLogWriter(s.logOut, apiKey, false)
@@ -331,6 +361,36 @@ func (s *localSyncthing) startChild(ctx context.Context, binary string) (*manage
 	}()
 
 	return child, nil
+}
+
+// stopOldSyncthing stops the Syncthing that an agent of an earlier version left
+// running. It has the same database, so the new one can't start before it is gone.
+// Another account's Syncthing refuses the key and is left alone.
+func stopOldSyncthing(ctx context.Context, oldURL, apiKey string) {
+	ctx, cancel := context.WithTimeout(ctx, oldStopTimeout)
+	defer cancel()
+	client := &http.Client{Timeout: 2 * time.Second}
+	send := func(method, path string) bool {
+		req, err := http.NewRequestWithContext(ctx, method, oldURL+path, nil)
+		if err != nil {
+			return false
+		}
+		req.Header.Set("X-API-Key", apiKey)
+		res, err := client.Do(req)
+		if err != nil {
+			return false
+		}
+		_ = res.Body.Close()
+		return res.StatusCode == http.StatusOK
+	}
+	if !send(http.MethodPost, "/rest/system/shutdown") {
+		return
+	}
+	for send(http.MethodGet, "/rest/system/ping") {
+		if !sleepContext(ctx, 100*time.Millisecond) {
+			return
+		}
+	}
 }
 
 func (s *localSyncthing) stopChild(child *managedChild) {
@@ -1022,7 +1082,7 @@ func (s *localSyncthing) Events(ctx context.Context, since int64) ([]syncthingEv
 	if err != nil {
 		return nil, err
 	}
-	client := &http.Client{Timeout: 75 * time.Second}
+	client := &http.Client{Timeout: 75 * time.Second, Transport: s.client.Transport}
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, err

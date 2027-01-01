@@ -72,7 +72,7 @@ and SQLite.
 ### Clients
 - **Web & mobile:** Responsive grid/list file browser that sorts by name, date or size (folders first, numbers as numbers, Å, Ä and Ö after Z; the browser remembers the choice), inline previews (images, PDFs, video, audio, text and Markdown), instant search, drag-and-drop resumable **`tus`** uploads, share & drop links (preview and download, or upload-only, with optional password + expiry), Trash/History/Conflicts, and passkey management.
 - **Mac menu bar app (`Skrin.app` + `skrin-agent`):**
-  - Native SwiftUI macOS 13+ menu bar app bundling `skrin-agent` and `syncthing`, for Apple Silicon and Intel. The menu uses standard Mac controls, with Liquid Glass on macOS 26 and later; the brand is in the mark and the navy accent.
+  - Native SwiftUI macOS 13+ menu bar app bundling `skrin-agent` and `syncthing`, for Apple Silicon and Intel. The menu uses standard Mac controls, with Liquid Glass on macOS 26 and later; the brand is in the mark and the navy accent. Syncthing only answers on a socket in the user's own folder, so other accounts on the Mac can't reach it.
   - Installed from **Devices** with a disk image or one line (`/install-mac`), then updates itself with Sparkle from GitHub Releases.
   - **Selective sync:** new server folders stay unmapped until you pick a local folder via the **Manage Folders…** window (`NSOpenPanel`), or add any existing local folder as a new private/shared folder on the server.
   - **Pre-seeded `.stignore`:** automatically ignores `.DS_Store`, `._*`, `.localized`, `.Spotlight-V100`, and `.Trashes` when mapping a folder.
