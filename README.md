@@ -120,6 +120,10 @@ A restore brings back accounts, folder names, access, share links and paired Mac
 they were. It doesn't touch files in `users/` and `shared/`. What people changed in Skrin
 after the backup, such as a new account or link, has to be done again.
 
+Files of accounts and folders made after the backup stay in `users/` and `shared/`, but
+Skrin no longer shows them. New accounts and folders never take over those directories, so
+you can copy what you need from them by hand.
+
 If `SKRIN_DATA_DIR` lives on NFS or a NAS, set `SKRIN_STATE_DIR` to a fast local
 volume so `app.key`, `skrin.sqlite`, and `.skrin-syncthing/` stay on local disk.
 

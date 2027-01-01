@@ -129,7 +129,7 @@ func AuthenticateOIDC(
 				Provider:   &provider,
 				ProviderID: &profile.ID,
 			}
-			if err := model.Create(ctx, &user); err != nil {
+			if err := createUser(ctx, box, &user); err != nil {
 				return OIDCResult{}, err
 			}
 			if err := createPersonalFolder(ctx, box, user.ID); err != nil {
@@ -152,7 +152,7 @@ func AuthenticateOIDC(
 				Provider:   &provider,
 				ProviderID: &profile.ID,
 			}
-			if err := model.Create(ctx, &user); err != nil {
+			if err := createUser(ctx, box, &user); err != nil {
 				return OIDCResult{}, err
 			}
 			if err := model.Update(ctx, invite, db.Values{"accepted_at": date.Now(ctx)}); err != nil {
@@ -190,7 +190,7 @@ func AuthenticateOIDC(
 			Provider:   &provider,
 			ProviderID: &profile.ID,
 		}
-		if err := model.Create(ctx, &user); err != nil {
+		if err := createUser(ctx, box, &user); err != nil {
 			return OIDCResult{}, err
 		}
 		if err := createPersonalFolder(ctx, box, user.ID); err != nil {
