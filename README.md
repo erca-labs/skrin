@@ -148,7 +148,10 @@ folders must belong to `10001:10001`. Leave `DATABASE_URL` unset, or the databas
 where that says instead.
 
 If Skrin has already run with its database in the data folder, it refuses to start until
-you move it. Stop Skrin, change `compose.yaml` as above, and run:
+you move it. If you set `DATABASE_URL`, first stop Skrin, remove that setting, and make
+sure the database is called `skrin.sqlite` in the data folder: rename it if not, with any
+`-wal` and `-shm` files next to it. Skrin doesn't look for other names, and would start
+empty. Then stop Skrin, change `compose.yaml` as above, and run:
 
 ```bash
 docker compose stop
@@ -167,7 +170,7 @@ docker compose up -d
 
 If the command fails, for example because the disk is full, fix that and run it again.
 The old database is kept in `before-move-…` in the data folder, which you can delete when
-all is well. If you did set `DATABASE_URL` to a file in `/data`, remove it first.
+all is well.
 
 ## Landing page
 
