@@ -32,7 +32,7 @@ import { StatusDot } from '@/components/StatusDot';
 import { AllWell, ProblemList, StatusGroup, StatusRow } from '@/components/StatusRows';
 import { UploadButton } from '@/components/UploadButton';
 import { type UploadItem, UploadQueue } from '@/components/UploadQueue';
-import { VersionStatus } from '@/components/VersionStatus';
+import { UpdateNotice, VersionLine } from '@/components/VersionStatus';
 import { Wordmark } from '@/components/Wordmark';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -672,7 +672,7 @@ export default function Show() {
                         { title: "1 folder can't sync", detail: 'It usually clears by itself.' },
                     ]}
                 />
-                <VersionStatus
+                <UpdateNotice
                     version="0.3.8"
                     update={{
                         state: 'available',
@@ -680,6 +680,10 @@ export default function Show() {
                         url: 'https://github.com/erca-labs/skrin/releases',
                         checked_at: '2026-12-27T09:12:00',
                     }}
+                />
+                <VersionLine
+                    version="0.3.9"
+                    update={{ state: 'current', latest: '', url: '', checked_at: '2026-12-27T09:12:00' }}
                 />
                 <StatusGroup title="Sync">
                     <StatusRow label="Status" detail="Since 27 Dec, 08:00">

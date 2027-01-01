@@ -70,7 +70,7 @@ function sinceLine(problem: Problem) {
     return problem.since ? `Since ${formatDateTime(problem.since)}` : undefined;
 }
 
-/** How the server is doing, with problems first. Its children are groups that go before the others. */
+/** How the server is doing, with problems first. Its children go between those and the facts. */
 export function ServerHealth({ status, children }: { status: ServerStatus; children?: ReactNode }) {
     const { problems, sync, disks, uploads, backup, devices } = status;
 
@@ -88,8 +88,9 @@ export function ServerHealth({ status, children }: { status: ServerStatus; child
                 />
             )}
 
+            {children}
+
             <div className="grid gap-8">
-                {children}
                 <StatusGroup title="Sync">
                     <StatusRow
                         label="Status"

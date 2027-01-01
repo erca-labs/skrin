@@ -2,7 +2,7 @@ import { AdminHeader } from '@/components/AdminHeader';
 import { type MessageSettings, MessagesSection } from '@/components/MessagesSection';
 import { ServerHealth, type ServerStatus } from '@/components/ServerHealth';
 import { type OIDCSettings, SingleSignOnSection } from '@/components/SingleSignOnSection';
-import { type UpdateStatus, VersionStatus } from '@/components/VersionStatus';
+import { UpdateNotice, type UpdateStatus, VersionLine } from '@/components/VersionStatus';
 import { appLayout } from '@/layouts/AppLayout';
 
 interface Props {
@@ -19,7 +19,7 @@ export default function Server({ status, messages, oidc, version, update }: Prop
             <AdminHeader active="server" />
 
             <ServerHealth status={status}>
-                <VersionStatus version={version} update={update} />
+                <UpdateNotice version={version} update={update} />
             </ServerHealth>
 
             <section className="mt-3 grid">
@@ -27,6 +27,8 @@ export default function Server({ status, messages, oidc, version, update }: Prop
                 <MessagesSection settings={messages} lastDelivery={status.messages.last_delivery} />
                 <SingleSignOnSection oidc={oidc} />
             </section>
+
+            <VersionLine version={version} update={update} />
         </>
     );
 }

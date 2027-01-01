@@ -92,7 +92,7 @@ test('renders callback URL and saved secret notice', () => {
     expect(screen.getByText(/Currently loaded from environment variables/)).toBeInTheDocument();
     expect(screen.getByText('Saved, encrypted. Leave blank to keep it.')).toBeInTheDocument();
     expect(within(section('Single sign-on')).getByRole('button', { name: 'Save settings' })).toBeInTheDocument();
-    expect(screen.getByText('0.3.8')).toBeInTheDocument();
+    expect(screen.getByText('Version 0.3.8')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeEnabled();
 });
 
