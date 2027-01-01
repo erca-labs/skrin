@@ -63,8 +63,10 @@ let showPage: (() => void) | undefined;
 window.addEventListener('popstate', () => showPage?.());
 
 beforeEach(() => {
-    // Forgets what the previous test left behind.
-    window.history.replaceState(null, '', '/');
+    // Forgets what the previous test left behind, also in another file, since they share one window. A new entry drops
+    // those that it went back from, which would otherwise hide the next one from the length. The prototype's function
+    // goes around takeChargeOfHistory.
+    History.prototype.pushState.call(window.history, null, '', '/');
     window.dispatchEvent(new PopStateEvent('popstate'));
     fire('navigate');
     vi.useFakeTimers();
@@ -192,8 +194,6 @@ test('fades new pages in, but shows a page at once when going back', () => {
 
 test('a slow page takes its place in the history before the placeholder shows', () => {
     const { result } = renderHook(() => usePendingVisit());
-    // Drops what an earlier test went back from.
-    window.history.pushState(null, '', '/');
     const before = window.history.length;
 
     fire('before', visitTo('/folders/1'));
