@@ -46,7 +46,7 @@ type ConflictEntry struct {
 }
 
 var (
-	stVersionRe  = regexp.MustCompile(`^(.*)~(\d{8})-(\d{6})(\.[^.]+)?$`)
+	stVersionRe  = regexp.MustCompile(`(?s)^(.*)~(\d{8})-(\d{6})(\.[^.]*)?$`)
 	stConflictRe = regexp.MustCompile(`^(.+)\.sync-conflict-(\d{8})-(\d{6})-[A-Za-z0-9]+(\.[^.]+)?$`)
 )
 
@@ -65,21 +65,7 @@ func ListVersions(folderRoot string) ([]VersionEntry, error) {
 		return []VersionEntry{}, nil
 	}
 
-	items := make([]VersionEntry, 0)
-	err = filepath.WalkDir(versionsRoot, func(fullPath string, d fs.DirEntry, walkErr error) error {
-		if walkErr != nil || d.IsDir() || d.Type()&os.ModeSymlink != 0 {
-			return nil
-		}
-		rel, err := filepath.Rel(versionsRoot, fullPath)
-		if err != nil {
-			return nil
-		}
-		if entry, ok := versionEntry(filepath.ToSlash(rel), d); ok {
-			items = append(items, entry)
-		}
-
-		return nil
-	})
+	items, err := walkVersions(versionsRoot, versionsRoot, func(error) error { return nil })
 	if err != nil {
 		return nil, err
 	}
@@ -89,9 +75,41 @@ func ListVersions(folderRoot string) ([]VersionEntry, error) {
 	return items, nil
 }
 
+// walkVersions reads the copies in dir and below it. What can't be read goes to failed, which decides whether to go on.
+func walkVersions(versionsRoot, dir string, failed func(error) error) ([]VersionEntry, error) {
+	items := make([]VersionEntry, 0)
+	err := filepath.WalkDir(dir, func(fullPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return failed(walkErr)
+		}
+		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(versionsRoot, fullPath)
+		if err != nil {
+			return nil
+		}
+		entry, ok, err := versionEntry(filepath.ToSlash(rel), d)
+		if err != nil {
+			return failed(err)
+		}
+		if ok {
+			items = append(items, entry)
+		}
+
+		return nil
+	})
+
+	return items, err
+}
+
 // FileVersions lists the previous copies of one file, newest first. It reads only the directory they are in.
 func (b *Box) FileVersions(folderRoot, relPath string) ([]VersionEntry, error) {
-	rel := CleanRel(relPath)
+	return b.versionsAt(folderRoot, CleanRel(relPath))
+}
+
+// versionsAt is FileVersions for a clean path.
+func (b *Box) versionsAt(folderRoot, rel string) ([]VersionEntry, error) {
 	if rel == "" || HasHiddenPart(rel) {
 		return nil, ErrInvalidPath
 	}
@@ -114,7 +132,11 @@ func (b *Box) FileVersions(folderRoot, relPath string) ([]VersionEntry, error) {
 		if d.IsDir() || d.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		if entry, ok := versionEntry(path.Join(dir, d.Name()), d); ok && entry.OriginalPath == rel {
+		entry, ok, err := versionEntry(path.Join(dir, d.Name()), d)
+		if err != nil {
+			return nil, err
+		}
+		if ok && entry.OriginalPath == rel {
 			items = append(items, entry)
 		}
 	}
@@ -124,15 +146,18 @@ func (b *Box) FileVersions(folderRoot, relPath string) ([]VersionEntry, error) {
 }
 
 // versionEntry describes a copy in .stversions by its path there. It is false for hidden files and ones that are gone.
-func versionEntry(rel string, d fs.DirEntry) (VersionEntry, bool) {
+func versionEntry(rel string, d fs.DirEntry) (VersionEntry, bool, error) {
 	info, err := d.Info()
+	if errors.Is(err, fs.ErrNotExist) {
+		return VersionEntry{}, false, nil
+	}
 	if err != nil {
-		return VersionEntry{}, false
+		return VersionEntry{}, false, err
 	}
 	modified := info.ModTime().UTC()
 	original, savedAt := parseVersionName(rel, modified)
 	if HasHiddenPart(original) {
-		return VersionEntry{}, false
+		return VersionEntry{}, false, nil
 	}
 
 	return VersionEntry{
@@ -142,7 +167,7 @@ func versionEntry(rel string, d fs.DirEntry) (VersionEntry, bool) {
 		Size:         info.Size(),
 		ModifiedAt:   modified,
 		SavedAt:      savedAt,
-	}, true
+	}, true, nil
 }
 
 func sortVersions(items []VersionEntry) {
@@ -163,7 +188,7 @@ func (b *Box) RestoreVersion(folderRoot, versionRel string) (string, error) {
 		return "", err
 	}
 
-	origRel, _ := parseVersionName(CleanRel(versionRel), time.Now().UTC())
+	origRel, _ := parseVersionName(cleanExact(versionRel), time.Now().UTC())
 	if HasHiddenPart(origRel) {
 		return "", ErrInvalidPath
 	}
@@ -352,7 +377,8 @@ func parseVersionName(rel string, fallback time.Time) (string, time.Time) {
 	if dir != "." {
 		origRel = dir + "/" + origBase
 	}
-	ts, err := time.Parse("20060102-150405", match[2]+"-"+match[3])
+	// Syncthing names copies in local time, and it runs with Skrin's time zone.
+	ts, err := time.ParseInLocation("20060102-150405", match[2]+"-"+match[3], time.Local)
 	if err != nil {
 		ts = fallback
 	}

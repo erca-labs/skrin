@@ -2,6 +2,7 @@ package accounts
 
 import (
 	"context"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -42,6 +43,11 @@ func PurgeExpiredTrash(ctx context.Context, box *storage.Box, eng engine.SyncEng
 	for i := range expiredItems {
 		item := expiredItems[i]
 		if box != nil {
+			// The item stays until its copies are gone too. One folder that can't be read doesn't stop the rest.
+			if err := deleteEarlierCopies(ctx, box, item); err != nil {
+				slog.WarnContext(ctx, "The earlier copies of an expired Trash item could not be deleted.", "item", item.ID, "error", err)
+				continue
+			}
 			if err := box.DeleteTrashed(item.TrashKey); err != nil && !os.IsNotExist(err) {
 				return result, err
 			}
@@ -68,6 +74,21 @@ func PurgeExpiredTrash(ctx context.Context, box *storage.Box, eng engine.SyncEng
 	}
 
 	return result, nil
+}
+
+// deleteEarlierCopies deletes the copies from before the item was moved to Trash. Without the item they'd look like a
+// file that was deleted on a Mac.
+func deleteEarlierCopies(ctx context.Context, box *storage.Box, item models.TrashItem) error {
+	folders, err := model.Query[models.Folder]().WhereEq("id", item.FolderID).Get(ctx)
+	if err != nil || len(folders) == 0 {
+		return err
+	}
+	root, err := box.FolderRoot(folders[0].DiskPath)
+	if err != nil {
+		return err
+	}
+
+	return box.DeleteVersionsInTrash(root, storage.TrashedPath{Path: item.OriginalPath, At: item.DeletedAt})
 }
 
 // deleteFolderForGood deletes a top-level folder and everything kept from it:

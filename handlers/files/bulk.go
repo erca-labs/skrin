@@ -136,6 +136,11 @@ func moveSeveral(r *web.Request, access accounts.AccessibleFolder, root string, 
 		return web.Invalid("target_dir", "There is no folder there. Check the path and try again.")
 	}
 
+	trashed, err := services.TrashedPaths(r, access.Folder.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+
 	picked, failed := selection(paths)
 	done := 0
 	for _, p := range picked {
@@ -144,7 +149,7 @@ func moveSeveral(r *web.Request, access accounts.AccessibleFolder, root string, 
 
 			continue
 		}
-		if _, err := box.Move(root, p, target); err != nil {
+		if _, err := box.Move(root, p, target, trashed...); err != nil {
 			failed = append(failed, failure{Path: p, Name: path.Base(p), Reason: reasonFor(r, err)})
 
 			continue

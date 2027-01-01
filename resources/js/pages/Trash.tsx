@@ -31,6 +31,9 @@ interface TrashEntry {
     deleted_at: string;
 }
 
+/** A file that was deleted on a synced Mac. It has no id, only its path. */
+type SyncedEntry = Omit<TrashEntry, 'id'> & { id?: undefined };
+
 interface TrashFolderEntry {
     id: number;
     name: string;
@@ -44,15 +47,29 @@ interface Props {
         role: string;
     };
     items: TrashEntry[];
+    /** Missing until the server has looked through the folders once. */
+    syncedItems?: SyncedEntry[];
     deletedFolders?: TrashFolderEntry[];
     /** Missing until the server has counted the deleted folders once. */
     sizes?: { total: number; folders: Record<string, number> };
     notice?: string;
 }
 
-export default function Trash({ items, deletedFolders = [], sizes, notice }: Props) {
-    const totalBytes = sizes?.total ?? 0;
-    const [confirmDelete, setConfirmDelete] = useState<TrashEntry | null>(null);
+function restoreItem(item: TrashEntry | SyncedEntry) {
+    if (item.id === undefined) {
+        router.post(`/trash/synced/${item.folder_id}/restore?path=${encodeURIComponent(item.original_path)}`);
+    } else {
+        router.post(`/trash/${item.id}/restore`);
+    }
+}
+
+export default function Trash({ items: trashed, syncedItems, deletedFolders = [], sizes, notice }: Props) {
+    const items = [...trashed, ...(syncedItems ?? [])].sort(
+        (a, b) => Date.parse(b.deleted_at) - Date.parse(a.deleted_at),
+    );
+    const syncedBytes = (syncedItems ?? []).reduce((sum, item) => sum + item.size, 0);
+    const totalBytes = sizes ? sizes.total + syncedBytes : 0;
+    const [confirmDelete, setConfirmDelete] = useState<TrashEntry | SyncedEntry | null>(null);
     const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<TrashFolderEntry | null>(null);
 
     return (
@@ -136,9 +153,13 @@ export default function Trash({ items, deletedFolders = [], sizes, notice }: Pro
                 </section>
             )}
 
-            {items.length === 0 && deletedFolders.length === 0 ? (
+            {items.length === 0 && syncedItems === undefined ? (
+                <p role="status" className="text-sm text-muted-foreground">
+                    Looking for files deleted on a Mac…
+                </p>
+            ) : items.length === 0 && deletedFolders.length === 0 ? (
                 <EmptyState icon={Trash2Icon} title="Trash is empty">
-                    Anything you move to Trash shows up here.
+                    Anything you delete in Skrin or on a synced Mac shows up here.
                 </EmptyState>
             ) : items.length === 0 ? null : (
                 <section className="grid gap-3">
@@ -159,7 +180,7 @@ export default function Trash({ items, deletedFolders = [], sizes, notice }: Pro
                         </TableHeader>
                         <TableBody>
                             {items.map((item) => (
-                                <TableRow key={item.id}>
+                                <TableRow key={item.id ?? `${item.folder_id}:${item.original_path}`}>
                                     <TableCell className="w-full max-w-0 max-md:first:after:left-15">
                                         <RowLabel
                                             icon={<EntryIcon name={item.name} kind={item.kind} />}
@@ -183,7 +204,7 @@ export default function Trash({ items, deletedFolders = [], sizes, notice }: Pro
                                     <TableCell className="w-0 max-md:pl-0">
                                         <RestoreActions
                                             name={item.name}
-                                            onRestore={() => router.post(`/trash/${item.id}/restore`)}
+                                            onRestore={() => restoreItem(item)}
                                             onDelete={() => setConfirmDelete(item)}
                                         />
                                     </TableCell>
@@ -200,14 +221,18 @@ export default function Trash({ items, deletedFolders = [], sizes, notice }: Pro
                         <>
                             <DialogTitle>Delete {confirmDelete.name} permanently?</DialogTitle>
                             <DialogDescription>
-                                It is removed from the server and can't be brought back.
+                                It's removed from the server with its earlier copies, and can't be brought back.
                             </DialogDescription>
                             <DialogFooter>
                                 <DialogClose asChild>
                                     <Button variant="outline">Cancel</Button>
                                 </DialogClose>
                                 <Form
-                                    action={`/trash/${confirmDelete.id}`}
+                                    action={
+                                        confirmDelete.id === undefined
+                                            ? `/trash/synced/${confirmDelete.folder_id}?path=${encodeURIComponent(confirmDelete.original_path)}`
+                                            : `/trash/${confirmDelete.id}`
+                                    }
                                     method="delete"
                                     onSuccess={() => setConfirmDelete(null)}
                                     className="grid"

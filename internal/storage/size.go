@@ -2,6 +2,7 @@ package storage
 
 import (
 	"context"
+	"hash/maphash"
 	"maps"
 	"os"
 	"path"
@@ -33,6 +34,14 @@ type FolderStats struct {
 type dirStats struct {
 	bytes     int64
 	conflicts int
+	marks     []uint64 // one for each file that isn't empty, to find moved files with
+}
+
+var markSeed = maphash.MakeSeed()
+
+// fileMark is a short form of a file's size and modification time, which a file keeps when it's moved.
+func fileMark(size int64, modified time.Time) uint64 {
+	return maphash.Comparable(markSeed, [2]int64{size, modified.UnixNano()})
 }
 
 // Bytes returns the size of every visible file in the folder.
@@ -370,6 +379,9 @@ func readDir(full string) (subdirs []string, stats dirStats, err error) {
 		}
 		if info, err := entry.Info(); err == nil {
 			stats.bytes += info.Size()
+			if info.Size() > 0 {
+				stats.marks = append(stats.marks, fileMark(info.Size(), info.ModTime()))
+			}
 		}
 	}
 

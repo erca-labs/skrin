@@ -113,6 +113,8 @@ func Web(route *routing.Router, cfg *config.Config) {
 		route.Delete("/trash/{item}", trash.Destroy)
 		route.Post("/trash/folders/{folder}/restore", trash.RestoreFolder)
 		route.Delete("/trash/folders/{folder}", trash.DestroyFolder)
+		route.Post("/trash/synced/{folder}/restore", trash.RestoreSynced)
+		route.Delete("/trash/synced/{folder}", trash.DestroySynced)
 
 		route.Get("/history", history.Index).Name("history")
 		route.Post("/folders/{folder}/history/restore", history.Restore)

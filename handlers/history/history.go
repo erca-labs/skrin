@@ -46,31 +46,32 @@ func Index(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	box := services.From(r).Box
-	views := make([]versionView, 0)
+	folders := make([]models.Folder, 0, len(accessible))
 	for _, a := range accessible {
-		if !a.CanEdit() {
-			continue
+		if a.CanEdit() {
+			folders = append(folders, a.Folder)
 		}
-		root, err := box.FolderRoot(a.Folder.DiskPath)
-		if err != nil {
-			continue
+	}
+	versions, err := services.From(r).VersionsProp(r, folders, func(all []services.FolderVersions) []versionView {
+		views := make([]versionView, 0)
+		for _, f := range all {
+			for _, e := range f.Earlier {
+				views = append(views, versionView{
+					FolderID:     f.Folder.ID,
+					FolderName:   f.Folder.Name,
+					VersionPath:  e.VersionPath,
+					OriginalPath: e.OriginalPath,
+					Name:         e.Name,
+					Size:         e.Size,
+					SavedAt:      e.SavedAt.UTC().Format("2006-01-02T15:04:05Z"),
+				})
+			}
 		}
-		entries, err := storage.ListVersions(root)
-		if err != nil {
-			return web.Fail(err)
-		}
-		for _, e := range entries {
-			views = append(views, versionView{
-				FolderID:     a.Folder.ID,
-				FolderName:   a.Folder.Name,
-				VersionPath:  e.VersionPath,
-				OriginalPath: e.OriginalPath,
-				Name:         e.Name,
-				Size:         e.Size,
-				SavedAt:      e.SavedAt.UTC().Format("2006-01-02T15:04:05Z"),
-			})
-		}
+
+		return views
+	})
+	if err != nil {
+		return web.Fail(err)
 	}
 
 	notice, _ := r.Session().Value[string]("notice")
@@ -80,7 +81,7 @@ func Index(r *web.Request) *web.Response {
 
 	return inertia.Render("History", inertia.Props{
 		"user":     current,
-		"versions": views,
+		"versions": versions,
 		"notice":   notice,
 	})
 }
