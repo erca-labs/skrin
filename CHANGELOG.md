@@ -4,6 +4,8 @@ What's new in the Skrin server, the container image `ghcr.io/erca-labs/skrin`. T
 
 ## Unreleased
 
+## 0.3.9 (2027-01-01)
+
 - **Admin → Server** shows which version is running and whether there is a newer one, and the sidebar hints at it. Skrin asks GitHub once a day, and sends nothing about your server. Turn it off with `SKRIN_UPDATE_CHECKS=false`.
 - The server and the Mac app now have separate version numbers and changelogs.
 - Files that you delete in Finder on a synced Mac are in Trash, where you can restore them or delete them permanently. Before, they were only in Version history.
