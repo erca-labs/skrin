@@ -101,7 +101,13 @@ If something else already backs up the database, set `SKRIN_DATABASE_BACKUPS=fal
 #### Restore
 
 On a new machine, first put the files above back in the folders they came from and make them
-belong to `10001:10001`. Then stop Skrin, put the backup in place of the database, and
+belong to `10001:10001`.
+
+If you set `DATABASE_URL`, don't use the command below, since it may put the backup where
+Skrin doesn't look. Stop Skrin, move the file in `DATABASE_URL` and any `-wal` and `-shm`
+files next to it aside, copy `.backups/skrin.sqlite` to that path, and start Skrin.
+
+Otherwise, stop Skrin, put the backup in place of the database, and
 start again:
 
 ```bash
@@ -112,10 +118,6 @@ docker compose run --rm skrin sh -c 'cd "${SKRIN_STATE_DIR:-/data}" &&
   cp .backups/skrin.sqlite skrin.sqlite'
 docker compose up -d
 ```
-
-If you set `DATABASE_URL` to a file outside the folder with `.backups/`, the command puts
-the backup where Skrin doesn't look. Move the files of that database aside yourself, and
-copy `.backups/skrin.sqlite` to the path in `DATABASE_URL`.
 
 To go further back, copy one of the dated files instead. The database from before the
 restore is in `before-restore-…`, which you can delete when all is well.
@@ -150,15 +152,20 @@ you move it. Stop Skrin, change `compose.yaml` as above, and run:
 
 ```bash
 docker compose stop
-docker compose run --rm skrin sh -c 'cd /data && old="before-move-$(date +%s)" &&
+docker compose run --rm skrin sh -c 'cd /data && old="before-move-$(date +%s)" && new=/state/.moving &&
   if [ -e /state/skrin.sqlite ]; then echo "/state already has a database"; exit 1; fi &&
+  rm -rf "$new" /state/skrin.sqlite-* && mkdir "$new" && cp -p skrin.sqlite* "$new"/ &&
   for f in app.key .backups .skrin-syncthing; do
-    [ ! -e "$f" ] || [ -e "/state/$f" ] || cp -a "$f" /state/ || exit 1
+    [ ! -e "$f" ] || [ -e "/state/$f" ] || cp -a "$f" "$new"/ || exit 1
   done &&
-  cp -p skrin.sqlite* /state/ && mkdir "$old" && mv skrin.sqlite* "$old"/'
+  for f in app.key .backups .skrin-syncthing skrin.sqlite-wal skrin.sqlite-shm skrin.sqlite; do
+    [ ! -e "$new/$f" ] || mv "$new/$f" /state/ || exit 1
+  done &&
+  rmdir "$new" && mkdir "$old" && mv skrin.sqlite* "$old"/'
 docker compose up -d
 ```
 
+If the command fails, for example because the disk is full, fix that and run it again.
 The old database is kept in `before-move-…` in the data folder, which you can delete when
 all is well. If you did set `DATABASE_URL` to a file in `/data`, remove it first.
 
