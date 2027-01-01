@@ -834,7 +834,9 @@ func rescanInterval(current int) int {
 	return current
 }
 
-func (s *localSyncthing) EnsureFolder(ctx context.Context, folderID, label, diskPath, serverDeviceID, role string) error {
+// EnsureFolder sets up a folder. A new one starts paused or not as given, and
+// one that Syncthing already has keeps its own state.
+func (s *localSyncthing) EnsureFolder(ctx context.Context, folderID, label, diskPath, serverDeviceID, role string, paused bool) error {
 	if err := os.MkdirAll(diskPath, 0o750); err != nil {
 		return err
 	}
@@ -861,6 +863,7 @@ func (s *localSyncthing) EnsureFolder(ctx context.Context, folderID, label, disk
 			DeviceID string `json:"deviceID"`
 		} `json:"devices"`
 	}
+	existing.Paused = paused
 	if err := s.getJSON(ctx, "/rest/config/folders/"+url.PathEscape(folderID), &existing); err == nil {
 		hasServer := false
 		for _, d := range existing.Devices {
@@ -949,20 +952,17 @@ func (s *localSyncthing) RemoveFolder(ctx context.Context, folderID string) erro
 	return err
 }
 
-func (s *localSyncthing) ListFolders(ctx context.Context) ([]string, error) {
-	var folders []struct {
-		ID string `json:"id"`
-	}
+type syncthingFolder struct {
+	ID     string `json:"id"`
+	Paused bool   `json:"paused"`
+}
+
+func (s *localSyncthing) ListFolders(ctx context.Context) ([]syncthingFolder, error) {
+	var folders []syncthingFolder
 	if err := s.getJSON(ctx, "/rest/config/folders", &folders); err != nil {
 		return nil, err
 	}
-	ids := make([]string, 0, len(folders))
-	for _, f := range folders {
-		if f.ID != "" {
-			ids = append(ids, f.ID)
-		}
-	}
-	return ids, nil
+	return slices.DeleteFunc(folders, func(f syncthingFolder) bool { return f.ID == "" }), nil
 }
 
 type folderProgress struct {

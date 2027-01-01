@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -30,6 +31,16 @@ type agent struct {
 	listChanges int
 }
 
+func newAgent(cfg agentConfig, st *localSyncthing) *agent {
+	return &agent{cfg: cfg, st: st, state: &runtimeState{
+		serverURL:  cfg.Server,
+		deviceName: cfg.DeviceName,
+		syncDir:    cfg.SyncDir,
+		paused:     cfg.paused(),
+		folders:    append([]folderMapping(nil), cfg.Folders...),
+	}}
+}
+
 type serverStatus struct {
 	ServerDeviceID  string              `json:"server_device_id"`
 	ServerAddresses []string            `json:"server_addresses"`
@@ -46,6 +57,9 @@ func (a *agent) folders() []folderMapping {
 // check brings the configuration and Syncthing in line with the server, and
 // keeps the folder choices made while it waited for the reply.
 func (a *agent) check(ctx context.Context) error {
+	if err := a.checkPaused(ctx); err != nil {
+		fmt.Fprintf(os.Stderr, "skrin-agent: check pause: %v\n", err)
+	}
 	next, scan, err := a.update(ctx)
 	if err != nil {
 		a.state.mu.Lock()
@@ -170,7 +184,8 @@ func (a *agent) applyLocked(ctx context.Context, status serverStatus) []string {
 	prevMapped := mappedFolderIDs(prevFolders)
 	var remove []string
 	if configured, err := st.ListFolders(ctx); err == nil {
-		for _, fid := range configured {
+		for _, f := range configured {
+			fid := f.ID
 			if (strings.HasPrefix(fid, "skrin-") || prevMapped[fid]) && !activeMapped[fid] {
 				remove = append(remove, fid)
 			}
@@ -199,7 +214,7 @@ func (a *agent) applyLocked(ctx context.Context, status serverStatus) []string {
 		if f.Path == "" {
 			continue
 		}
-		if err := st.EnsureFolder(ctx, f.FolderID, f.Name, f.Path, a.cfg.ServerDeviceID, f.Role); err != nil {
+		if err := st.EnsureFolder(ctx, f.FolderID, f.Name, f.Path, a.cfg.ServerDeviceID, f.Role, a.cfg.paused()); err != nil {
 			fmt.Fprintf(os.Stderr, "skrin-agent: ensure folder %s: %v\n", f.FolderID, err)
 			continue
 		}
@@ -258,18 +273,90 @@ func (a *agent) syncFolderLocked(ctx context.Context, f folderMapping) error {
 		return nil
 	}
 	_ = a.st.EnsureDevice(ctx, a.cfg.ServerDeviceID, "Skrin Server", resolveServerAddresses(a.cfg.ServerAddresses, a.cfg.Server))
-	return a.st.EnsureFolder(ctx, f.FolderID, f.Name, f.Path, a.cfg.ServerDeviceID, f.Role)
+	return a.st.EnsureFolder(ctx, f.FolderID, f.Name, f.Path, a.cfg.ServerDeviceID, f.Role, a.cfg.paused())
 }
 
+// pause changes Syncthing before it saves the choice, so that a failed pause or
+// resume leaves the old one in place. When Syncthing isn't running, the check
+// pauses or resumes it once it is.
 func (a *agent) pause(ctx context.Context, paused bool) error {
-	for _, f := range a.folders() {
-		if f.Path == "" {
-			continue
-		}
-		if err := a.st.SetPaused(ctx, f.FolderID, paused); err != nil {
-			return err
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if err := a.findPausedLocked(ctx); err != nil {
+		return err
+	}
+	err := a.pauseFoldersLocked(ctx, paused)
+	if err == nil {
+		err = a.savePausedLocked(paused)
+	}
+	if err != nil && a.cfg.Paused != nil {
+		_ = a.pauseFoldersLocked(ctx, *a.cfg.Paused)
+	}
+	return err
+}
+
+// checkPaused brings Syncthing in line with the saved choice. It doesn't need
+// the server.
+func (a *agent) checkPaused(ctx context.Context) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	if err := a.findPausedLocked(ctx); err != nil || a.cfg.Paused == nil {
+		return err
+	}
+	return a.pauseFoldersLocked(ctx, *a.cfg.Paused)
+}
+
+// findPausedLocked takes a missing choice from Syncthing, if it is running. One
+// paused folder means it was paused: older agents left folders added during a
+// pause running.
+func (a *agent) findPausedLocked(ctx context.Context) error {
+	if a.cfg.Paused != nil || a.st == nil || !a.st.Ping(ctx) {
+		return nil
+	}
+	folders, err := a.st.ListFolders(ctx)
+	if err != nil {
+		return err
+	}
+	mapped := mappedFolderIDs(a.cfg.Folders)
+	return a.savePausedLocked(slices.ContainsFunc(folders, func(f syncthingFolder) bool {
+		return f.Paused && mapped[f.ID]
+	}))
+}
+
+// pauseFoldersLocked skips folders that Syncthing doesn't have yet: they get
+// the saved choice when they are set up.
+func (a *agent) pauseFoldersLocked(ctx context.Context, paused bool) error {
+	if a.st == nil || !a.st.Ping(ctx) {
+		return nil
+	}
+	folders, err := a.st.ListFolders(ctx)
+	if err != nil {
+		return err
+	}
+	mapped := mappedFolderIDs(a.cfg.Folders)
+	var failed error
+	for _, f := range folders {
+		if mapped[f.ID] && f.Paused != paused {
+			failed = errors.Join(failed, a.st.SetPaused(ctx, f.ID, paused))
 		}
 	}
+	return failed
+}
+
+func (a *agent) savePausedLocked(paused bool) error {
+	next := a.cfg
+	next.Paused = &paused
+	if err := saveConfig(next); err != nil {
+		return err
+	}
+	a.cfg = next
+
+	a.state.mu.Lock()
+	a.state.paused = paused
+	a.state.mu.Unlock()
+	a.state.notify()
 	return nil
 }
 

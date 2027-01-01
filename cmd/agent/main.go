@@ -49,7 +49,11 @@ type agentConfig struct {
 	SyncthingURL    string             `json:"syncthing_url"`
 	SyncthingKey    string             `json:"syncthing_key"`
 	Folders         []folderMapping    `json:"folders"`
+	// Paused is missing until it is known: older agents only paused Syncthing.
+	Paused *bool `json:"paused,omitempty"`
 }
+
+func (c agentConfig) paused() bool { return c.Paused != nil && *c.Paused }
 
 func main() {
 	if len(os.Args) < 2 {
@@ -306,13 +310,8 @@ func cmdRun(args []string) error {
 	})
 	defer st.Stop()
 
-	state := &runtimeState{
-		serverURL:  cfg.Server,
-		deviceName: cfg.DeviceName,
-		syncDir:    cfg.SyncDir,
-		folders:    append([]folderMapping(nil), cfg.Folders...),
-	}
-	a := &agent{cfg: cfg, st: st, state: state}
+	a := newAgent(cfg, st)
+	state := a.state
 
 	// A failed check is shown in the status and tried again a minute later.
 	_ = a.check(ctx)
