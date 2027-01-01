@@ -5,8 +5,10 @@ package storage
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -19,6 +21,8 @@ import (
 var (
 	// ErrInvalidPath is returned when a relative path escapes its box root or contains unsafe bytes.
 	ErrInvalidPath = errors.New("invalid path")
+	// ErrDirExists is returned when the directory for a new folder is already there.
+	ErrDirExists = errors.New("the directory for a new folder already exists")
 )
 
 // Box roots plain user and shared folders under a single directory on disk.
@@ -87,43 +91,107 @@ func (b *Box) StateRoot() string {
 	return b.stateRoot
 }
 
-// EnsurePersonalDir creates users/<userID> under the box root and returns its relative disk path.
-func (b *Box) EnsurePersonalDir(userID int64) (string, error) {
+// UsedIDs holds the account and folder IDs that directories on disk are named after.
+type UsedIDs struct {
+	Users   map[int64]bool
+	Folders map[int64]bool
+}
+
+// UsedIDs reads which IDs have a directory in users/ and shared/. The database
+// can be older than the files, after a restore, and then it would hand out the
+// IDs of accounts and folders it no longer knows.
+func (b *Box) UsedIDs() (UsedIDs, error) {
+	used := UsedIDs{Users: map[int64]bool{}, Folders: map[int64]bool{}}
+	add := func(ids map[int64]bool, text string) {
+		if id, err := strconv.ParseInt(text, 10, 64); err == nil {
+			ids[id] = true
+		}
+	}
+
+	personal, err := b.dirNames("users")
+	if err != nil {
+		return UsedIDs{}, err
+	}
+	for _, name := range personal {
+		user, folder, extra := strings.Cut(name, "-")
+		add(used.Users, user)
+		if extra {
+			add(used.Folders, folder)
+		}
+	}
+	shared, err := b.dirNames("shared")
+	if err != nil {
+		return UsedIDs{}, err
+	}
+	for _, name := range shared {
+		add(used.Folders, name)
+	}
+
+	return used, nil
+}
+
+func (b *Box) dirNames(rel string) ([]string, error) {
+	entries, err := os.ReadDir(filepath.Join(b.root, rel))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+
+	return names, nil
+}
+
+// CreatePersonalDir creates users/<userID> under the box root and returns its relative disk path.
+func (b *Box) CreatePersonalDir(userID int64) (string, error) {
 	rel := filepath.Join("users", fmt.Sprintf("%d", userID))
-	if err := b.ensureDir(rel); err != nil {
+	if err := b.createDir(rel); err != nil {
 		return "", err
 	}
 
 	return filepath.ToSlash(rel), nil
 }
 
-// EnsurePersonalFolderDir creates users/<userID>-<folderID> for an extra private folder.
-func (b *Box) EnsurePersonalFolderDir(userID, folderID int64) (string, error) {
+// CreatePersonalFolderDir creates users/<userID>-<folderID> for an extra private folder.
+func (b *Box) CreatePersonalFolderDir(userID, folderID int64) (string, error) {
 	rel := filepath.Join("users", fmt.Sprintf("%d-%d", userID, folderID))
-	if err := b.ensureDir(rel); err != nil {
+	if err := b.createDir(rel); err != nil {
 		return "", err
 	}
 
 	return filepath.ToSlash(rel), nil
 }
 
-// EnsureSharedDir creates shared/<folderID> under the box root and returns its relative disk path.
-func (b *Box) EnsureSharedDir(folderID int64) (string, error) {
+// CreateSharedDir creates shared/<folderID> under the box root and returns its relative disk path.
+func (b *Box) CreateSharedDir(folderID int64) (string, error) {
 	rel := filepath.Join("shared", fmt.Sprintf("%d", folderID))
-	if err := b.ensureDir(rel); err != nil {
+	if err := b.createDir(rel); err != nil {
 		return "", err
 	}
 
 	return filepath.ToSlash(rel), nil
 }
 
-func (b *Box) ensureDir(rel string) error {
+// createDir makes a directory that wasn't there, so a new folder never opens
+// with files someone left behind.
+func (b *Box) createDir(rel string) error {
 	target, err := b.Resolve(b.root, rel)
 	if err != nil {
 		return err
 	}
+	if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+		return err
+	}
+	err = os.Mkdir(target, 0o750)
+	if errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("%w: %s", ErrDirExists, filepath.ToSlash(rel))
+	}
 
-	return os.MkdirAll(target, 0o750)
+	return err
 }
 
 // Resolve joins base and relPath safely, normalizing macOS NFD names to NFC and

@@ -26,9 +26,9 @@ func TestStatsSkipHiddenFilesAndStayCachedUntilInvalidated(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
-		t.Fatalf("EnsurePersonalDir: %v", err)
+		t.Fatalf("CreatePersonalDir: %v", err)
 	}
 	root, err := box.FolderRoot(rel)
 	if err != nil {

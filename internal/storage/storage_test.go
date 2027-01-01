@@ -2,6 +2,7 @@ package storage_test
 
 import (
 	"errors"
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -78,13 +79,13 @@ func TestEnsureDirsAndIsHidden(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	personal, err := box.EnsurePersonalDir(7)
+	personal, err := box.CreatePersonalDir(7)
 	if err != nil || personal != "users/7" {
-		t.Fatalf("EnsurePersonalDir = (%q, %v)", personal, err)
+		t.Fatalf("CreatePersonalDir = (%q, %v)", personal, err)
 	}
-	shared, err := box.EnsureSharedDir(3)
+	shared, err := box.CreateSharedDir(3)
 	if err != nil || shared != "shared/3" {
-		t.Fatalf("EnsureSharedDir = (%q, %v)", shared, err)
+		t.Fatalf("CreateSharedDir = (%q, %v)", shared, err)
 	}
 
 	for _, hidden := range []string{".stversions", ".stfolder", ".stignore", ".DS_Store", "Budget.sync-conflict-20261225-120000-ABCD.xlsx"} {
@@ -95,6 +96,42 @@ func TestEnsureDirsAndIsHidden(t *testing.T) {
 	for _, visible := range []string{"Summer 2026", "Passport scan.pdf", "notes.txt"} {
 		if storage.IsHidden(visible) {
 			t.Errorf("expected %q to be visible", visible)
+		}
+	}
+}
+
+func TestNewDirsAreNeverOnesAlreadyThere(t *testing.T) {
+	root := t.TempDir()
+	box, err := storage.New(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if used, err := box.UsedIDs(); err != nil || len(used.Users)+len(used.Folders) != 0 {
+		t.Fatalf("UsedIDs of an empty box = (%v, %v)", used, err)
+	}
+	for _, dir := range []string{"users/2", "users/3-8", "users/notes", "shared/5"} {
+		if err := os.MkdirAll(filepath.Join(root, dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	used, err := box.UsedIDs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[int64]bool{2: true, 3: true}; !maps.Equal(used.Users, want) {
+		t.Errorf("used account IDs = %v, want %v", used.Users, want)
+	}
+	if want := map[int64]bool{5: true, 8: true}; !maps.Equal(used.Folders, want) {
+		t.Errorf("used folder IDs = %v, want %v", used.Folders, want)
+	}
+
+	_, personalErr := box.CreatePersonalDir(2)
+	_, extraErr := box.CreatePersonalFolderDir(3, 8)
+	_, sharedErr := box.CreateSharedDir(5)
+	for _, err := range []error{personalErr, extraErr, sharedErr} {
+		if !errors.Is(err, storage.ErrDirExists) {
+			t.Errorf("creating a directory that's there = %v, want ErrDirExists", err)
 		}
 	}
 }

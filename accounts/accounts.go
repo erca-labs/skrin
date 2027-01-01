@@ -68,7 +68,7 @@ func CreateOwner(ctx context.Context, box *storage.Box, name, email, password st
 			Password: &hashed,
 			Role:     models.UserRoleOwner,
 		}
-		if err := model.Create(ctx, &user); err != nil {
+		if err := createUser(ctx, box, &user); err != nil {
 			return nil, err
 		}
 
@@ -212,7 +212,7 @@ func AcceptInvite(ctx context.Context, box *storage.Box, token, name, password s
 			Password: &hashed,
 			Role:     models.UserRoleMember,
 		}
-		if err := model.Create(ctx, &user); err != nil {
+		if err := createUser(ctx, box, &user); err != nil {
 			return nil, err
 		}
 
@@ -249,11 +249,11 @@ func CreatePersonalFolder(ctx context.Context, box *storage.Box, userID int64, n
 			Name:     strings.TrimSpace(name),
 			DiskPath: placeholder,
 		}
-		if err := model.Create(ctx, &folder); err != nil {
+		if err := createFolder(ctx, box, &folder); err != nil {
 			return models.Folder{}, err
 		}
 
-		rel, err := box.EnsurePersonalFolderDir(userID, folder.ID)
+		rel, err := box.CreatePersonalFolderDir(userID, folder.ID)
 		if err != nil {
 			return models.Folder{}, err
 		}
@@ -276,11 +276,11 @@ func CreateSharedFolder(ctx context.Context, box *storage.Box, ownerID int64, na
 			Name:     strings.TrimSpace(name),
 			DiskPath: placeholder,
 		}
-		if err := model.Create(ctx, &folder); err != nil {
+		if err := createFolder(ctx, box, &folder); err != nil {
 			return models.Folder{}, err
 		}
 
-		rel, err := box.EnsureSharedDir(folder.ID)
+		rel, err := box.CreateSharedDir(folder.ID)
 		if err != nil {
 			return models.Folder{}, err
 		}
@@ -331,8 +331,50 @@ func HashToken(token string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// createUser saves a new account under an ID that no directory on disk carries.
+func createUser(ctx context.Context, box *storage.Box, user *models.User) error {
+	used, err := box.UsedIDs()
+	if err != nil {
+		return err
+	}
+
+	return createUnused(ctx, user, func(u *models.User) bool { return used.Users[u.ID] })
+}
+
+// createFolder saves a new folder under an ID that no directory on disk
+// carries. Macs know folders by ID too, so a reused one could sync old files.
+func createFolder(ctx context.Context, box *storage.Box, folder *models.Folder) error {
+	used, err := box.UsedIDs()
+	if err != nil {
+		return err
+	}
+
+	return createUnused(ctx, folder, func(f *models.Folder) bool { return used.Folders[f.ID] })
+}
+
+// createUnused saves m, and again with the next ID for as long as the one it
+// got is used. SQLite never gives a deleted row's ID to a new one.
+func createUnused[T any](ctx context.Context, m *T, used func(*T) bool) error {
+	return db.Transaction(ctx, func(ctx context.Context) error {
+		for {
+			row := *m
+			if err := model.Create(ctx, &row); err != nil {
+				return err
+			}
+			if !used(&row) {
+				*m = row
+
+				return nil
+			}
+			if err := model.Delete(ctx, &row); err != nil {
+				return err
+			}
+		}
+	})
+}
+
 func createPersonalFolder(ctx context.Context, box *storage.Box, userID int64) error {
-	rel, err := box.EnsurePersonalDir(userID)
+	rel, err := box.CreatePersonalDir(userID)
 	if err != nil {
 		return err
 	}
@@ -344,7 +386,7 @@ func createPersonalFolder(ctx context.Context, box *storage.Box, userID int64) e
 		DiskPath: rel,
 	}
 
-	return model.Create(ctx, &folder)
+	return createFolder(ctx, box, &folder)
 }
 
 func normalizeEmail(email string) string {
