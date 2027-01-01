@@ -207,8 +207,7 @@ curl -fsS http://127.0.0.1:8080/up`}</DocCode>
   - ./skrin-state:/state
 environment:
   SKRIN_DATA_DIR: /data
-  SKRIN_STATE_DIR: /state
-  DATABASE_URL: sqlite:/state/skrin.sqlite`}</DocCode>
+  SKRIN_STATE_DIR: /state`}</DocCode>
                 <p>
                     Make sure both directories are owned by <code>10001:10001</code>.
                 </p>
@@ -545,8 +544,10 @@ SKRIN_SYNCTHING_NAT: 'true'`}</DocCode>
                         ],
                         [
                             <code key="db">DATABASE_URL</code>,
-                            <code>sqlite:/data/skrin.sqlite</code>,
-                            'SQLite database path. Point at SKRIN_STATE_DIR when splitting storage.',
+                            <DocBadge key="dbb" tone="neutral">
+                                skrin.sqlite in SKRIN_STATE_DIR
+                            </DocBadge>,
+                            'SQLite database path. Leave unset to keep it with the rest of the state, also when splitting storage.',
                         ],
                     ]}
                 />
