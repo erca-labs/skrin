@@ -12,8 +12,6 @@ on:
     push:
         branches:
             - main
-        tags:
-            - 'mac-v*'
         paths:
             - 'macos/**'
             - 'cmd/agent/**'
@@ -22,13 +20,23 @@ on:
             - 'scripts/build-macos-app.sh'
             - '.github/workflows/mac.yml'
 
-concurrency:
-    group: mac-${{ github.ref }}
-    cancel-in-progress: ${{ github.ref_type == 'branch' || github.event_name == 'pull_request' }}
+    # mac-release.yml builds a version this way, signed and ready to publish.
+    workflow_call:
+        inputs:
+            version:
+                type: string
+                required: true
+            tag:
+                type: string
+                required: true
 
-# Writing is for publishing a release.
+# The name of the workflow keeps a release and the ordinary build of the same merge from stopping each other.
+concurrency:
+    group: mac-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: true
+
 permissions:
-    contents: write
+    contents: read
 
 jobs:
     build:
@@ -36,7 +44,9 @@ jobs:
         runs-on: blacksmith-6vcpu-macos-26
         timeout-minutes: 30
         env:
-            RELEASE: ${{ github.ref_type == 'tag' }}
+            RELEASE: ${{ inputs.version != '' }}
+            VERSION: ${{ inputs.version }}
+            TAG: ${{ inputs.tag }}
             # Where installed apps look for updates (published as GitHub Release assets).
             SKRIN_MAC_RELEASES: https://github.com/erca-labs/skrin/releases/latest/download
         steps:
@@ -44,11 +54,6 @@ jobs:
               uses: actions/checkout@v4
               with:
                   filter: blob:none
-
-            # Fails before the build when the changelog was forgotten.
-            - name: Write the release notes
-              if: env.RELEASE == 'true'
-              run: scripts/release-notes.sh macos/CHANGELOG.md "${GITHUB_REF_NAME#mac-v}" > notes.md
 
             - name: Install Go
               uses: actions/setup-go@v5
@@ -78,7 +83,7 @@ jobs:
                   # The SHA-1 of the "Skrin Mac Release" certificate. Never change it: macOS would
                   # ask everyone for folder access again.
                   SKRIN_SIGN_IDENTITY: 9CD948552983C7941EFDFCAB2B6B455BDE26D393
-              run: SKRIN_FEED_URL="$SKRIN_MAC_RELEASES/appcast.xml" scripts/build-macos-app.sh "${GITHUB_REF_NAME#mac-v}"
+              run: SKRIN_FEED_URL="$SKRIN_MAC_RELEASES/appcast.xml" scripts/build-macos-app.sh "$VERSION"
 
             - name: Build
               if: env.RELEASE != 'true'
@@ -99,10 +104,9 @@ jobs:
                   "$RUNNER_TEMP/dmgbuild/bin/dmgbuild" -s macos/dmg.py Skrin dist/Skrin.dmg
                   hdiutil verify -quiet dist/Skrin.dmg
 
-            - name: Publish
+            - name: Prepare the release
               if: env.RELEASE == 'true'
               env:
-                  GH_TOKEN: ${{ github.token }}
                   SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
               run: |
                   # The zip is for updates and the Terminal line, the disk image for the download button.
@@ -112,10 +116,22 @@ jobs:
                   printf %s "$SPARKLE_PRIVATE_KEY" | "$sparkle/generate_appcast" \
                       --ed-key-file - \
                       --maximum-deltas 0 \
-                      --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME/" \
+                      --download-url-prefix "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/" \
                       release
                   grep -q 'sparkle:edSignature=' release/appcast.xml
-                  printf '\n%s\n' "Download \`Skrin.dmg\` below. An app that's already installed updates itself." >> notes.md
-                  # Installed apps and download buttons use the "latest" release, so it's always the Mac app's.
-                  gh release create "$GITHUB_REF_NAME" dist/Skrin.dmg release/Skrin.zip release/appcast.xml \
-                      --repo "$GITHUB_REPOSITORY" --verify-tag --latest --title "Skrin for Mac ${GITHUB_REF_NAME#mac-v}" --notes-file notes.md
+                  # After the appcast, which would list the disk image too.
+                  cp dist/Skrin.dmg release/
+                  scripts/release-notes.sh macos/CHANGELOG.md "$VERSION" > release/notes.md
+                  { echo "## Skrin for Mac $VERSION is waiting for approval"
+                    echo "To try exactly what will be published, download **mac-release** below and open Skrin.dmg."
+                    echo
+                    cat release/notes.md; } >> "$GITHUB_STEP_SUMMARY"
+                  printf '\n%s\n' "Download \`Skrin.dmg\` below. An app that's already installed updates itself." >> release/notes.md
+
+            - name: Keep it for publishing
+              if: env.RELEASE == 'true'
+              uses: actions/upload-artifact@v4
+              with:
+                  name: mac-release
+                  path: release
+                  if-no-files-found: error

@@ -1,34 +1,51 @@
 name: Server release
 
-# Only a version tag publishes images. The Mac app has its own tags (mac.yml). Merges to main are built and tested by CI.
+# Publishes a new version when its number in CHANGELOG.md is merged. It is built and tested, and waits for approval. Then
+# the images and the tag go out together. The Mac app has its own versions (mac-release.yml).
+#
+# Every merge looks for a new version, so that a fix for a failed release is built without touching the changelog again.
 on:
     push:
-        tags:
-            - 'v*'
-
-# Releases run one at a time, in order.
-concurrency:
-    group: release
-    cancel-in-progress: false
+        branches:
+            - main
 
 permissions:
     contents: read
-    packages: write
-
-env:
-    IMAGE: ghcr.io/erca-labs/skrin
 
 jobs:
-    image:
+    version:
         runs-on: ubuntu-latest
-        timeout-minutes: 25
+        timeout-minutes: 5
+        outputs:
+            version: ${{ steps.look.outputs.version }}
+            tag: ${{ steps.look.outputs.tag }}
+            new: ${{ steps.look.outputs.new }}
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
 
-            # Fails before anything is published when the changelog was forgotten.
-            - name: Check the changelog
-              run: scripts/release-notes.sh CHANGELOG.md "${GITHUB_REF_NAME#v}"
+            - name: Look for a new version
+              id: look
+              run: |
+                  scripts/new-release.sh CHANGELOG.md v > found
+                  tee -a "$GITHUB_OUTPUT" < found
+
+    # The images are pushed as "candidate", so that they can be tried, and published later without building them again.
+    image:
+        needs: version
+        if: needs.version.outputs.new == 'true'
+        runs-on: ubuntu-latest
+        timeout-minutes: 25
+        permissions:
+            contents: read
+            packages: write
+        env:
+            IMAGE: ghcr.io/erca-labs/skrin
+        outputs:
+            digest: ${{ steps.push.outputs.digest }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
 
             - name: Set up Docker Buildx
               uses: docker/setup-buildx-action@v3
@@ -38,14 +55,14 @@ jobs:
               with:
                   context: .
                   file: Dockerfile
-                  build-args: VERSION=${{ github.ref_name }}
-                  tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+                  build-args: VERSION=${{ needs.version.outputs.tag }}
+                  tags: ${{ env.IMAGE }}:candidate
                   load: true
                   # Filled by CI on main.
                   cache-from: type=gha,scope=skrin-ci
 
             - name: Boot the image
-              run: scripts/smoke-image.sh "$IMAGE:$GITHUB_REF_NAME"
+              run: scripts/smoke-image.sh "$IMAGE:candidate"
 
             - name: Log in to GitHub Container Registry
               uses: docker/login-action@v3
@@ -54,46 +71,23 @@ jobs:
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }}
 
-            - name: Push the image
-              run: |
-                  docker push "$IMAGE:$GITHUB_REF_NAME"
-                  docker tag "$IMAGE:$GITHUB_REF_NAME" "$IMAGE:latest"
-                  docker push "$IMAGE:latest"
-
-    # Servers look for updates in the list of releases, so this waits until the image is there to pull.
-    notes:
-        needs: image
-        runs-on: ubuntu-latest
-        timeout-minutes: 5
-        permissions:
-            contents: write
-        steps:
-            - name: Check out repository
-              uses: actions/checkout@v4
-
-            - name: Publish the release
-              env:
-                  GH_TOKEN: ${{ github.token }}
-              run: |
-                  scripts/release-notes.sh CHANGELOG.md "${GITHUB_REF_NAME#v}" > notes.md
-                  cat >> notes.md <<NOTES
-
-                  \`\`\`bash
-                  docker pull $IMAGE:$GITHUB_REF_NAME
-                  \`\`\`
-
-                  [How to upgrade](https://erca-labs.github.io/skrin/docs/operations/upgrades/)
-                  NOTES
-                  # Never "latest": installed Mac apps look for updates in the latest release.
-                  gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest=false \
-                      --title "Skrin server ${GITHUB_REF_NAME#v}" --notes-file notes.md
+            - name: Push the candidate
+              id: push
+              run: scripts/push-candidate.sh "$IMAGE" >> "$GITHUB_OUTPUT"
 
     # Static landing page and docs image.
     site:
+        needs: version
+        if: needs.version.outputs.new == 'true'
         runs-on: ubuntu-latest
         timeout-minutes: 20
+        permissions:
+            contents: read
+            packages: write
         env:
             IMAGE: ghcr.io/erca-labs/skrin-site
+        outputs:
+            digest: ${{ steps.push.outputs.digest }}
         steps:
             - name: Check out repository
               uses: actions/checkout@v4
@@ -106,12 +100,12 @@ jobs:
               with:
                   context: .
                   file: site/Dockerfile
-                  tags: ${{ env.IMAGE }}:${{ github.ref_name }}
+                  tags: ${{ env.IMAGE }}:candidate
                   load: true
                   cache-from: type=gha,scope=skrin-site-ci
 
             - name: Boot the image
-              run: scripts/smoke-site.sh "$IMAGE:$GITHUB_REF_NAME"
+              run: scripts/smoke-site.sh "$IMAGE:candidate"
 
             - name: Log in to GitHub Container Registry
               uses: docker/login-action@v3
@@ -120,5 +114,82 @@ jobs:
                   username: ${{ github.actor }}
                   password: ${{ secrets.GITHUB_TOKEN }}
 
-            - name: Push the image
-              run: docker push "$IMAGE:$GITHUB_REF_NAME"
+            - name: Push the candidate
+              id: push
+              run: scripts/push-candidate.sh "$IMAGE" >> "$GITHUB_OUTPUT"
+
+    summary:
+        needs: [version, image, site]
+        runs-on: ubuntu-latest
+        timeout-minutes: 5
+        env:
+            VERSION: ${{ needs.version.outputs.version }}
+            DIGEST: ${{ needs.image.outputs.digest }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+
+            - name: Say what to try
+              run: |
+                  { echo "## Server $VERSION is waiting for approval"
+                    echo "To try exactly what will be published:"
+                    echo
+                    echo "    docker pull ghcr.io/erca-labs/skrin@$DIGEST"
+                    echo
+                    scripts/release-notes.sh CHANGELOG.md "$VERSION"; } >> "$GITHUB_STEP_SUMMARY"
+
+    publish:
+        needs: [version, image, site]
+        runs-on: ubuntu-latest
+        timeout-minutes: 10
+        environment: Release # Waits for approval.
+        permissions:
+            actions: read # To see that the environment asks for approval.
+            contents: write
+            packages: write
+        env:
+            GH_TOKEN: ${{ github.token }}
+            GH_REPO: ${{ github.repository }}
+            VERSION: ${{ needs.version.outputs.version }}
+            TAG: ${{ needs.version.outputs.tag }}
+            IMAGE: ghcr.io/erca-labs/skrin
+            IMAGE_DIGEST: ${{ needs.image.outputs.digest }}
+            SITE: ghcr.io/erca-labs/skrin-site
+            SITE_DIGEST: ${{ needs.site.outputs.digest }}
+        steps:
+            - name: Check out repository
+              uses: actions/checkout@v4
+
+            - name: Check the approval
+              run: scripts/check-release-approval.sh "$TAG" "$GITHUB_SHA"
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v3
+
+            - name: Log in to GitHub Container Registry
+              uses: docker/login-action@v3
+              with:
+                  registry: ghcr.io
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            # Gives the candidates their names, without pulling or building anything.
+            - name: Publish the images
+              run: |
+                  docker buildx imagetools create --prefer-index=false --tag "$SITE:$TAG" "$SITE@$SITE_DIGEST"
+                  docker buildx imagetools create --prefer-index=false --tag "$IMAGE:$TAG" --tag "$IMAGE:latest" "$IMAGE@$IMAGE_DIGEST"
+
+            # Last, since servers look for updates in the list of releases.
+            - name: Publish the release
+              run: |
+                  scripts/release-notes.sh CHANGELOG.md "$VERSION" > notes.md
+                  cat >> notes.md <<NOTES
+
+                  \`\`\`bash
+                  docker pull $IMAGE:$TAG
+                  \`\`\`
+
+                  [How to upgrade](https://erca-labs.github.io/skrin/docs/operations/upgrades/)
+                  NOTES
+                  # Never "latest": installed Mac apps look for updates in the latest release.
+                  gh release create "$TAG" --target "$GITHUB_SHA" --latest=false --title "Skrin server $VERSION" --notes-file notes.md
