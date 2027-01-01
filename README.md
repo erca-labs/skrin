@@ -31,7 +31,7 @@ mkdir -p data && sudo chown -R 10001:10001 data
 docker compose up -d
 ```
 
-Prebuilt images are published to `ghcr.io/erca-labs/skrin:latest` (and signed
+Each release publishes an image to `ghcr.io/erca-labs/skrin:latest` (and signed
 Mac app releases to [GitHub Releases](https://github.com/erca-labs/skrin/releases/latest)).
 See the [Docker Compose guide](https://erca-labs.github.io/skrin/docs/setup/docker/)
 for a ready-to-use `compose.yaml`.
@@ -134,8 +134,8 @@ volume so `app.key`, `skrin.sqlite`, and `.skrin-syncthing/` stay on local disk.
 files with the page's HTML already in `index.html`, so any static web server can
 serve it.
 
-Every merge publishes `ghcr.io/erca-labs/skrin-site` and deploys GitHub Pages
-when `site/` changes. Windows sync does not exist yet, so the page asks search
+Every merge deploys GitHub Pages when `site/` changes. A version tag publishes
+`ghcr.io/erca-labs/skrin-site`. Windows sync does not exist yet, so the page asks search
 engines to leave it out.
 
 ## Checks
