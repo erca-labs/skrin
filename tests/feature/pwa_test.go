@@ -31,6 +31,20 @@ func TestPWAAssetsAreServedWithNoCacheHeaders(t *testing.T) {
 		AssertHeader("Content-Type", "text/html; charset=utf-8").
 		AssertHeader("Cache-Control", "no-cache").
 		AssertHeader("X-Content-Type-Options", "nosniff")
+
+	client.Get("/opening.html").
+		AssertOK().
+		AssertHeader("Content-Type", "text/html; charset=utf-8").
+		AssertHeader("Cache-Control", "no-cache").
+		AssertHeader("X-Content-Type-Options", "nosniff")
+}
+
+func TestPWAAssetsLeaveTheSessionAlone(t *testing.T) {
+	client := tests.New(t)
+
+	for _, path := range []string{"/sw.js", "/site.webmanifest", "/offline.html", "/opening.html"} {
+		client.Get(path).AssertOK().AssertHeaderMissing("Set-Cookie")
+	}
 }
 
 func TestEveryLaunchImageExists(t *testing.T) {

@@ -29,6 +29,7 @@ between your Mac, browser, and phone.
   is `AppTile`, on sign in and the other pages outside the app itself.
 - **Launch screen**: the mark alone, centred on `--card`, in light and dark.
   `scripts/build-splash.mjs` draws the iPhone images in `public/splash/`.
+  `public/opening.html` continues it while a page is slow to arrive.
 
 Run the scripts again after changing the mark or its colours. The landing page
 (`site/`) has its own copies of the mark, the folder, and the files (`site/src/Mark.tsx`,

@@ -25,7 +25,6 @@ import (
 	"app/handlers/passkeys"
 	"app/handlers/people"
 	"app/handlers/publicshares"
-	"app/handlers/pwa"
 	"app/handlers/resets"
 	"app/handlers/sessions"
 	"app/handlers/settings"
@@ -45,10 +44,6 @@ func Web(route *routing.Router, cfg *config.Config) {
 	route.Get("/install", agentdist.Install)
 	route.Get("/install-mac", agentdist.InstallMac)
 	route.Get("/downloads/agent/{os}/{arch}", agentdist.Download)
-
-	route.Get("/sw.js", pwa.ServiceWorker)
-	route.Get("/site.webmanifest", pwa.Manifest)
-	route.Get("/offline.html", pwa.Offline)
 
 	route.Get("/invites/{token}", invites.Show).Name("invites.show")
 	route.Post("/invites/{token}", invites.Store)

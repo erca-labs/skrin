@@ -1,5 +1,5 @@
-// Package pwa serves the service worker, web app manifest, and offline fallback
-// with explicit content types and revalidation headers.
+// Package pwa serves the service worker, web app manifest, and the pages the
+// service worker shows by itself, with explicit content types and revalidation headers.
 package pwa
 
 import (
@@ -17,6 +17,11 @@ func Manifest(r *web.Request) *web.Response {
 
 func Offline(r *web.Request) *web.Response {
 	return serve(r, "offline.html", "text/html; charset=utf-8")
+}
+
+// Opening is what the service worker shows while a page is slow to arrive.
+func Opening(r *web.Request) *web.Response {
+	return serve(r, "opening.html", "text/html; charset=utf-8")
 }
 
 func serve(r *web.Request, name, contentType string) *web.Response {
