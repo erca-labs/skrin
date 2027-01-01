@@ -94,22 +94,29 @@ func Pair(r *web.Request) *web.Response {
 		name = token.DeviceName
 	}
 
-	device := models.Device{
-		UserID:         user.ID,
-		Name:           name,
-		Kind:           "mac",
-		EngineDeviceID: engineID,
-		TokenHash:      accounts.HashToken(deviceToken),
-		LastSeenAt:     &now,
-	}
-	if err := model.Create(r, &device); err != nil {
-		return web.Fail(err)
-	}
-	if err := model.Update(r, &token, db.Values{"used_at": now}); err != nil {
+	accessible, err := accounts.ListAccessibleFolders(r, &user)
+	if err != nil {
 		return web.Fail(err)
 	}
 
-	accessible, err := accounts.ListAccessibleFolders(r, &user)
+	// Together, so that a failed pairing leaves the Mac's old token working.
+	device, err := db.TransactionValue(r, func(ctx context.Context) (models.Device, error) {
+		device, err := saveDevice(ctx, models.Device{
+			UserID:         user.ID,
+			Name:           name,
+			Kind:           "mac",
+			EngineDeviceID: engineID,
+			TokenHash:      accounts.HashToken(deviceToken),
+			LastSeenAt:     &now,
+		})
+		if err != nil {
+			return models.Device{}, err
+		}
+		return device, model.Update(ctx, &token, db.Values{"used_at": now})
+	})
+	if errors.Is(err, errPairedToSomeoneElse) {
+		return web.JSON(map[string]string{"error": "This Mac is paired to someone else. Remove it from their Devices page, then pair again."}).WithStatus(http.StatusConflict)
+	}
 	if err != nil {
 		return web.Fail(err)
 	}
@@ -138,6 +145,31 @@ func Pair(r *web.Request) *web.Response {
 		"sync_options":     svc.Engine.NetworkOptions(),
 		"folders":          specs,
 	}).WithStatus(http.StatusCreated)
+}
+
+var errPairedToSomeoneElse = errors.New("the device is paired to someone else")
+
+// saveDevice adds a newly paired device. A Mac that the same person paired
+// before keeps its row and gets the new token, so the old one stops working.
+func saveDevice(ctx context.Context, device models.Device) (models.Device, error) {
+	existing, err := model.Query[models.Device]().WhereEq("engine_device_id", device.EngineDeviceID).First(ctx)
+	if _, ok := errors.AsType[*db.NotFoundError](err); ok {
+		err := model.Create(ctx, &device)
+		return device, err
+	}
+	if err != nil {
+		return models.Device{}, err
+	}
+	if existing.UserID != device.UserID {
+		return models.Device{}, errPairedToSomeoneElse
+	}
+
+	err = model.Update(ctx, &existing, db.Values{
+		"name":         device.Name,
+		"token_hash":   device.TokenHash,
+		"last_seen_at": device.LastSeenAt,
+	})
+	return existing, err
 }
 
 func Status(r *web.Request) *web.Response {

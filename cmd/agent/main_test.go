@@ -882,6 +882,77 @@ func TestCmdPairPersistsAddressesOptionsAndLegacyFallback(t *testing.T) {
 	}
 }
 
+func TestCmdPairShowsTheServersMessage(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	status, body := 0, ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+
+	for _, tt := range []struct {
+		status     int
+		body, want string
+	}{
+		{http.StatusConflict, `{"error":"This Mac is paired to someone else."}`, "This Mac is paired to someone else."},
+		{http.StatusBadGateway, "Bad gateway\n", "pairing failed (502): Bad gateway"},
+	} {
+		status, body = tt.status, tt.body
+		err := cmdPair([]string{"--server", srv.URL, "--code", "ABCD-1234", "--device-id", "MAC-PAIR-1"})
+		if err == nil || err.Error() != tt.want {
+			t.Errorf("pairing error = %v, want %q", err, tt.want)
+		}
+	}
+}
+
+func TestPairingAgainKeepsTheFolderPaths(t *testing.T) {
+	deviceID, serverDeviceID := 7, "SRV-1"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"device_id":        deviceID,
+			"device_token":     "skrin_new",
+			"server_device_id": serverDeviceID,
+			"folders":          []map[string]any{{"id": 1, "name": "My files", "folder_id": "skrin-1"}},
+		})
+	}))
+	defer srv.Close()
+
+	for _, tt := range []struct {
+		name           string
+		deviceID       int
+		serverDeviceID string
+		want           string
+	}{
+		{"same device", 7, "SRV-1", "/Users/pat/Files"},
+		{"server's Syncthing is down", 7, "", "/Users/pat/Files"},
+		{"another device", 8, "SRV-1", ""},
+		{"new server at the same address", 7, "SRV-2", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			if err := saveConfig(agentConfig{
+				Server: srv.URL, DeviceID: 7, DeviceToken: "skrin_old", ServerDeviceID: "SRV-1",
+				Folders: []folderMapping{{ID: 1, FolderID: "skrin-1", Path: "/Users/pat/Files"}},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			deviceID, serverDeviceID = tt.deviceID, tt.serverDeviceID
+			if err := cmdPair([]string{"--server", srv.URL, "--code", "ABCD-1234", "--device-id", "MAC-1", "--sync-dir", t.TempDir()}); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := loadConfig()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg.DeviceToken != "skrin_new" || len(cfg.Folders) != 1 || cfg.Folders[0].Path != tt.want {
+				t.Fatalf("token = %q, folders = %+v, want path %q", cfg.DeviceToken, cfg.Folders, tt.want)
+			}
+		})
+	}
+}
+
 func TestPopoverAccess(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "password")
 	old, err := writePopoverPassword(path)
