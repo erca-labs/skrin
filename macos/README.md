@@ -28,6 +28,10 @@ Both come from the address in `SKRIN_MAC_RELEASES`, which the Docker image sets 
 - Runs with no Dock icon (`LSUIElement = true`)
 - Looks for a new version every day with [Sparkle](https://sparkle-project.org), and restarts into it when no Skrin window is open
 
+## Status page
+
+The app talks to `skrin-agent` on `127.0.0.1:47190`, and the same address has a small status page. To open it in a browser, sign in as `skrin` with the password in `~/Library/Application Support/skrin/popover-127.0.0.1:47190.password`. The password changes every time the agent starts.
+
 ## Build it yourself
 
 You need macOS 13 or newer, Xcode Command Line Tools (`xcode-select --install`), and Go 1.27+ (`brew install go`). With tools older than Xcode 26 the app builds without Liquid Glass.

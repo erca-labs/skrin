@@ -13,7 +13,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestSyncWithServerRegistersSyncthingFoldersAndMapsPaths(t *testing.T) {
@@ -929,6 +931,132 @@ func TestPopoverAccess(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		if rec.Code != http.StatusForbidden {
 			t.Errorf("%+v: got %d", tc, rec.Code)
+		}
+	}
+}
+
+func TestServePopover(t *testing.T) {
+	loopback := &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}
+	dir := t.TempDir()
+	p, err := servePopover(loopback, dir, &runtimeState{}, folderActions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	password, err := os.ReadFile(p.passwordPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://"+p.host+"/api/status", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.SetBasicAuth("skrin", string(password))
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("got %d", res.StatusCode)
+	}
+
+	// A second agent on the same port leaves the first one's password alone.
+	taken, err := net.ResolveTCPAddr("tcp", p.host)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := servePopover(taken, dir, &runtimeState{}, folderActions{}); err == nil {
+		t.Fatal("expected a busy port to fail")
+	}
+	if after, err := os.ReadFile(p.passwordPath); err != nil || !bytes.Equal(after, password) {
+		t.Fatalf("password changed: %v", err)
+	}
+
+	p.Close()
+	if _, err := os.Stat(p.passwordPath); !os.IsNotExist(err) {
+		t.Fatalf("password file left behind: %v", err)
+	}
+
+	// With nowhere to write the password, the port is let go.
+	if _, err := servePopover(taken, filepath.Join(dir, "missing"), &runtimeState{}, folderActions{}); err == nil {
+		t.Fatal("expected an unwritable password to fail")
+	}
+	l, err := net.ListenTCP("tcp", taken)
+	if err != nil {
+		t.Fatalf("port still held: %v", err)
+	}
+	_ = l.Close()
+}
+
+func TestCmdRunSyncsWhenThePortIsBusy(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = busy.Close() }()
+
+	beat := make(chan struct{}, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/agent/heartbeat" {
+			select {
+			case beat <- struct{}{}:
+			default:
+			}
+			return
+		}
+		_, _ = w.Write([]byte(`{"folders":[]}`))
+	}))
+	defer server.Close()
+
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	// Port 1 and a missing binary keep the test away from a real Syncthing.
+	if err := saveConfig(agentConfig{Server: server.URL, SyncthingURL: "http://127.0.0.1:1"}); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		done <- cmdRun([]string{"--listen", busy.Addr().String(), "--syncthing-bin", filepath.Join(home, "none")})
+	}()
+
+	select {
+	case <-beat:
+	case err := <-done:
+		t.Fatalf("agent stopped: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("no heartbeat")
+	}
+	select {
+	case err := <-done:
+		t.Fatalf("agent stopped: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("agent did not stop")
+	}
+}
+
+func TestCmdRunRefusesAPublicAddress(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	if err := saveConfig(agentConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, addr := range []string{"0.0.0.0:0", ":0", "192.0.2.1:0"} {
+		if err := cmdRun([]string{"--listen", addr}); err == nil || !strings.Contains(err.Error(), "loopback") {
+			t.Errorf("%s: got %v", addr, err)
 		}
 	}
 }

@@ -224,7 +224,7 @@ func cmdPair(args []string) error {
 	}
 
 	fmt.Printf("Connected %s to %s (%d folders mapped under %s).\n", cfg.DeviceName, cfg.Server, len(cfg.Folders), cfg.SyncDir)
-	fmt.Println("Run `skrin-agent run` to start syncing and open http://127.0.0.1:47190 for status.")
+	fmt.Println("Run `skrin-agent run` to start syncing. It prints how to open the status page.")
 	return nil
 }
 
@@ -286,17 +286,10 @@ func cmdRun(args []string) error {
 	if err != nil || !addr.IP.IsLoopback() {
 		return errors.New("listen address must be loopback")
 	}
-	listener, err := net.ListenTCP("tcp", addr)
-	if err != nil {
-		return err
-	}
-	defer listener.Close()
-	host := listener.Addr().String()
 	config, err := configPath()
 	if err != nil {
 		return err
 	}
-	passwordPath := filepath.Join(filepath.Dir(config), "popover-"+host+".password")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
@@ -537,26 +530,16 @@ func cmdRun(args []string) error {
 		},
 	}
 
-	password, err := writePopoverPassword(passwordPath)
+	// The status API is optional: a busy port must not stop the backup.
+	popover, err := servePopover(addr, filepath.Dir(config), state, actions)
 	if err != nil {
-		return err
+		fmt.Fprintf(os.Stderr, "skrin-agent: syncing without the status API on %s: %v\n", addr, err)
+		fmt.Printf("skrin-agent running for %s (no status UI)\n", cfg.DeviceName)
+	} else {
+		defer popover.Close()
+		fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, popover.host)
+		fmt.Printf("Status login: skrin (password in %s)\n", popover.passwordPath)
 	}
-
-	popSrv := &http.Server{
-		Handler: newPopoverHandler(state, actions, host, password),
-	}
-	go func() {
-		_ = popSrv.Serve(listener)
-	}()
-	defer func() {
-		_ = os.Remove(passwordPath)
-		shutCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = popSrv.Shutdown(shutCtx)
-	}()
-
-	fmt.Printf("skrin-agent running for %s (status UI at http://%s)\n", cfg.DeviceName, host)
-	fmt.Printf("Status login: skrin (password in %s)\n", passwordPath)
 
 	refreshProgress := func(onlyFolder string) {
 		if st == nil || !st.Ping(ctx) {

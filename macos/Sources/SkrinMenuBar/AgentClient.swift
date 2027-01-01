@@ -353,12 +353,21 @@ final class AgentController: ObservableObject {
         }
     }
 
+    /// Shown while the agent has no password yet, or has just made a new one. The "Could not reach"
+    /// start makes the next good answer clear it.
+    private static let notReady = NSError(domain: "SkrinAgent", code: 2, userInfo: [
+        NSLocalizedDescriptionKey: "Could not reach sync on this Mac yet. Try again in a moment.",
+    ])
+
+    /// The agent makes a new password every time it starts, so it's read for each request.
     private func agentRequest(_ url: URL) throws -> URLRequest {
         var request = URLRequest(url: url)
         request.setValue("1", forHTTPHeaderField: "X-Skrin-Request")
         let file = Self.configURL.deletingLastPathComponent()
             .appendingPathComponent("popover-127.0.0.1:47190.password")
-        let password = try String(contentsOf: file, encoding: .utf8)
+        guard let password = try? String(contentsOf: file, encoding: .utf8) else {
+            throw Self.notReady
+        }
         let credentials = Data("skrin:\(password)".utf8).base64EncodedString()
         request.setValue("Basic \(credentials)", forHTTPHeaderField: "Authorization")
         return request
@@ -432,7 +441,8 @@ final class AgentController: ObservableObject {
             request.httpBody = try? JSONEncoder().encode(["paused": !current.paused])
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
-                errorMessage = "Could not change sync state."
+                let isStale = (response as? HTTPURLResponse)?.statusCode == 401
+                errorMessage = isStale ? Self.notReady.localizedDescription : "Could not change sync state."
                 return
             }
             status = try JSONDecoder().decode(AgentStatus.self, from: data)
@@ -608,6 +618,9 @@ final class AgentController: ObservableObject {
         var request = try agentRequest(components.url!)
         request.timeoutInterval = 5
         let (data, response) = try await URLSession.shared.data(for: request)
+        if (response as? HTTPURLResponse)?.statusCode == 401 {
+            throw Self.notReady
+        }
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             throw NSError(domain: "SkrinAgent", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not inspect folder."])
         }
@@ -660,6 +673,10 @@ final class AgentController: ObservableObject {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 errorMessage = fallbackError
+                return false
+            }
+            if http.statusCode == 401 {
+                errorMessage = Self.notReady.localizedDescription
                 return false
             }
             if http.statusCode != 200 {

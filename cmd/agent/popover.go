@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -115,6 +118,43 @@ func (rs *runtimeState) snapshot() map[string]any {
 		"folders":        enriched,
 		"last_error":     rs.lastError,
 	}
+}
+
+type popoverServer struct {
+	host         string
+	passwordPath string
+	srv          *http.Server
+}
+
+// servePopover binds the port before writing the password, so an agent that
+// can't serve never replaces the password of the one that does.
+func servePopover(addr *net.TCPAddr, dir string, state *runtimeState, actions folderActions) (*popoverServer, error) {
+	listener, err := net.ListenTCP("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	host := listener.Addr().String()
+	passwordPath := filepath.Join(dir, "popover-"+host+".password")
+	password, err := writePopoverPassword(passwordPath)
+	if err != nil {
+		_ = listener.Close()
+		return nil, err
+	}
+	srv := &http.Server{Handler: newPopoverHandler(state, actions, host, password)}
+	go func() {
+		if err := srv.Serve(listener); !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "skrin-agent: status API stopped: %v\n", err)
+		}
+	}()
+	return &popoverServer{host: host, passwordPath: passwordPath, srv: srv}, nil
+}
+
+// Close removes the password while the port is still held, then stops serving.
+func (p *popoverServer) Close() {
+	_ = os.Remove(p.passwordPath)
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = p.srv.Shutdown(ctx)
 }
 
 // Publish a fresh, user-only credential after binding the listener. Rename
