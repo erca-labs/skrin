@@ -214,7 +214,13 @@ func cmdPair(args []string) error {
 		}
 	}
 
-	mapped := mergeFolderPaths(nil, reply.Folders)
+	// The same Mac on the same server goes on syncing the folders it had.
+	var previous []folderMapping
+	if old, err := loadConfig(); err == nil && old.Server == srv && old.DeviceID == reply.DeviceID &&
+		(old.ServerDeviceID == reply.ServerDeviceID || old.ServerDeviceID == "" || reply.ServerDeviceID == "") {
+		previous = old.Folders
+	}
+	mapped := mergeFolderPaths(previous, reply.Folders)
 	cfg := agentConfig{
 		Server:          srv,
 		DeviceID:        reply.DeviceID,
