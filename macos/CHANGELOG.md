@@ -4,6 +4,11 @@ What's new in Skrin for Mac. The server has [its own versions and changelog](../
 
 ## Unreleased
 
+## 0.3.9 (2027-01-01)
+
+- A folder keeps syncing after **Change Location…**. If one has already stopped because of this, turn it off and on once.
+- Other accounts on the same Mac can no longer reach the app's sync engine or change what it shares.
+
 ## 0.3.8 (2027-01-01)
 
 - Sync stays paused after a restart.
