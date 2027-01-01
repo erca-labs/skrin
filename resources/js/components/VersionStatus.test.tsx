@@ -3,7 +3,8 @@ import { expect, test } from 'vitest';
 
 import { UpdateNotice, type UpdateStatus, VersionLine } from './VersionStatus';
 
-const upToDate: UpdateStatus = { state: 'current', latest: '', url: '', checked_at: '2027-01-02T12:00:00Z' };
+// Without a time zone, so that the date is the same wherever the test runs.
+const upToDate: UpdateStatus = { state: 'current', latest: '', url: '', checked_at: '2027-01-02T12:00:00' };
 
 test('links to what is new when there is a newer version', () => {
     const url = 'https://github.com/erca-labs/skrin/releases/tag/v0.3.9';

@@ -63,7 +63,8 @@ docker compose up -d --build
 ```
 
 **Admin → Server** shows which version is running and whether there is a newer one. Skrin
-asks GitHub for that once a day and sends nothing about your server. It never updates itself.
+asks GitHub for that once a day, or again after an hour if it got no answer, and sends
+nothing about your server. It never updates itself.
 Set `SKRIN_UPDATE_CHECKS=false` to turn the check off. The [changelog](CHANGELOG.md) says
 what's new.
 

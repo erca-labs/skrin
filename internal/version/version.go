@@ -17,7 +17,7 @@ type Release struct {
 }
 
 var (
-	releaseTag = regexp.MustCompile(`^v?(\d{1,6})\.(\d{1,6})\.(\d{1,6})$`)
+	releaseTag = regexp.MustCompile(`^v?(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})\.(0|[1-9]\d{0,5})$`)
 	commit     = regexp.MustCompile(`^[0-9a-f]{40}$`)
 )
 

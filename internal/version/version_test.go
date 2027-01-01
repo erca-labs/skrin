@@ -8,7 +8,7 @@ func TestParseReadsOnlyReleases(t *testing.T) {
 			t.Errorf("Parse(%q) = %v, %v", tag, got, ok)
 		}
 	}
-	for _, tag := range []string{"", "development", "ci", "v1.2", "v1.0.0-beta", "mac-v0.3.9", "v1.2.3.4", "v1.2.3\n", "c2d6d993f0f1b2a4c5d6e7f8091a2b3c4d5e6f70"} {
+	for _, tag := range []string{"", "development", "ci", "v1.2", "v1.0.0-beta", "mac-v0.3.9", "v1.2.3.4", "v0.03.9", "v1.2.3\n", "c2d6d993f0f1b2a4c5d6e7f8091a2b3c4d5e6f70"} {
 		if got, ok := Parse(tag); ok {
 			t.Errorf("Parse(%q) = %v, want no release", tag, got)
 		}
