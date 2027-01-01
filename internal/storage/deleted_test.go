@@ -263,3 +263,19 @@ func TestDeletingCopiesFailsWhenTheyCantBeRead(t *testing.T) {
 	expectPaths(t, "deleted", deleted)
 	expectPaths(t, "earlier", earlier)
 }
+
+func TestEarlierCopiesKeepUnusualNames(t *testing.T) {
+	for _, name := range []string{"note.", ".hidden", "no extension", "two\nlines.txt", "a~b.tar.gz"} {
+		f := newVersionsFolder(t)
+		f.put("Plan.txt", "now", 1)
+		f.put(".stversions/Plan~20261224-100000.txt", "before", 2)
+		if _, err := f.box.Rename(f.root, "Plan.txt", name); err != nil {
+			t.Fatal(err)
+		}
+		if versions, err := f.box.FileVersions(f.root, name); err != nil || len(versions) != 1 {
+			t.Fatalf("%q: versions = %+v, %v", name, versions, err)
+		}
+		deleted, _ := f.split()
+		expectPaths(t, "deleted", deleted)
+	}
+}

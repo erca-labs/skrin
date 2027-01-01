@@ -46,7 +46,7 @@ type ConflictEntry struct {
 }
 
 var (
-	stVersionRe  = regexp.MustCompile(`^(.*)~(\d{8})-(\d{6})(\.[^.]+)?$`)
+	stVersionRe  = regexp.MustCompile(`(?s)^(.*)~(\d{8})-(\d{6})(\.[^.]*)?$`)
 	stConflictRe = regexp.MustCompile(`^(.+)\.sync-conflict-(\d{8})-(\d{6})-[A-Za-z0-9]+(\.[^.]+)?$`)
 )
 
