@@ -113,6 +113,10 @@ docker compose run --rm skrin sh -c 'cd "${SKRIN_STATE_DIR:-/data}" &&
 docker compose up -d
 ```
 
+If you set `DATABASE_URL` to a file outside the folder with `.backups/`, the command puts
+the backup where Skrin doesn't look. Move the files of that database aside yourself, and
+copy `.backups/skrin.sqlite` to the path in `DATABASE_URL`.
+
 To go further back, copy one of the dated files instead. The database from before the
 restore is in `before-restore-…`, which you can delete when all is well.
 
