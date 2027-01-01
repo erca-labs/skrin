@@ -26,6 +26,7 @@ and SQLite.
 - **Folder model** (called *Folders* everywhere in the UI; see [GLOSSARY.md](../GLOSSARY.md)):
   - Any user can create multiple **private** folders (e.g. `Desktop`, `Documents`) and **shared** folders (e.g. `Familjen`).
   - Shared folders manage members (**Viewer** read-only / **Editor** read-write) and single-use **invite links** directly inside each folder's **People** modal. Accepting a folder invite creates the account, grants access, and opens that folder directly.
+  - A share or drop link works only while the person who made it still has access to the folder, and a drop link only while they can edit it. Otherwise it answers 404, and it works again if they get that access back.
   - Only a folder's owner (or the instance owner) can manage members, send invites, or delete it. Deleting a folder (**Move to Trash…** in its menu on Home) soft-deletes it to **Trash** (`deleted_at`), recoverable for 30 days by its own owner. Until then its links stop working and Macs stop syncing it, but keep their copies.
 
 ### Sync Engine & Server Topology
