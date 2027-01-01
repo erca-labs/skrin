@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 
 const compose = `services:
   skrin:
-    image: skrin:latest
+    image: ghcr.io/erca-labs/skrin:latest
     ports:
       - '8080:8080'
       - '22000:22000/tcp'

@@ -20,7 +20,7 @@ func TestStoreCreateAppendResumeFinalizeAndCollision(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestStoreDeleteAndBadID(t *testing.T) {
 		t.Fatalf("expected ErrBadID, got %v", err)
 	}
 
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,7 +130,7 @@ func TestStorePurgeExpiredUploadsAndOrphans(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -281,7 +281,7 @@ func TestStorePurgeConcurrentAppend(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -374,7 +374,7 @@ func TestParseMaxUploadSizeAndMinFreeSpace(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -408,7 +408,7 @@ func TestStoreDropTotalLimitSequentialAndCancellation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -505,7 +505,7 @@ func TestStoreDropTotalLimitParallelReservationsAndFinalizes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -613,7 +613,7 @@ func TestStoreInsufficientFreeSpaceAndParallelReservations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rel, err := box.EnsurePersonalDir(1)
+	rel, err := box.CreatePersonalDir(1)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -396,7 +396,11 @@ func TestADecoderCannotUseMoreMemoryThanItsLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, err := exec.Command(self, childArg, "png", src, "", "320", filepath.Join(dir, "out.jpg")).CombinedOutput()
-	if err == nil || !(bytes.Contains(out, []byte("out of memory")) || bytes.Contains(out, []byte("cannot allocate memory"))) {
+	// Under RLIMIT_DATA, Go 1.27's greenteagc can SIGSEGV in spanQueue.tryDrain instead of printing an OOM error.
+	oom := bytes.Contains(out, []byte("out of memory")) ||
+		bytes.Contains(out, []byte("cannot allocate memory")) ||
+		(bytes.Contains(out, []byte("SIGSEGV: segmentation violation")) && bytes.Contains(out, []byte("mgcmark_greenteagc.go")))
+	if err == nil || !oom {
 		t.Fatalf("the decoder wasn't stopped: %v\n%.500s", err, out)
 	}
 }

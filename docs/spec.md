@@ -76,6 +76,7 @@ and SQLite.
   - **Selective sync:** new server folders stay unmapped until you pick a local folder via the **Manage Folders…** window (`NSOpenPanel`), or add any existing local folder as a new private/shared folder on the server.
   - **Pre-seeded `.stignore`:** automatically ignores `.DS_Store`, `._*`, `.localized`, `.Spotlight-V100`, and `.Trashes` when mapping a folder.
   - **Live per-folder sync progress:** local agent streams Syncthing `/rest/events` and pushes SSE updates (`/api/events`) to `Skrin.app` for `Indexing…`, `Syncing… XX%`, `Up to date`, `Paused`, and error states in both the popover and **Manage Folders…** window.
+  - **Local API access:** `skrin-agent` serves its status API on loopback only. Every request needs the user name `skrin` and a password that is new on each start, kept in a file only the user can read (`popover-127.0.0.1:47190.password`, next to `agent.json`). Requests with another `Host` or `Origin` are refused, and a `POST` needs the `X-Skrin-Request: 1` header. If the port is taken, the agent keeps syncing without the API.
   - **Safe disconnect:** always asks between unlinking from this Mac only vs. moving the folder to 30-day Trash on the server (owner only, typed confirmation).
 
 ### Deployment & Backups (K3s example)

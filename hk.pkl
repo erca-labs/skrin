@@ -1,0 +1,53 @@
+amends "hk:/Config.pkl"
+
+hooks {
+    ["pre-commit"] {
+        fix = true
+        stash = "git"
+        steps {
+            ["gofmt"] {
+                glob = List("**/*.go")
+                check = "gofmt -l {{files}} | grep . && exit 1 || true"
+                fix = "gofmt -w {{files}}"
+            }
+            ["bun-fmt"] {
+                glob = List("**/*.{ts,tsx,js,jsx,mjs,css,json,toml}")
+                check = "bun fmt --no-script --check {{files}}"
+                fix = "bun fmt --no-script {{files}}"
+            }
+            ["bun-lint"] {
+                glob = List("**/*.{ts,tsx,js,jsx}")
+                check = "bun lint --no-script --type-aware --max-warnings=0 {{files}}"
+            }
+        }
+    }
+
+    ["pre-push"] {
+        steps {
+            ["gofmt"] {
+                glob = List("**/*.go")
+                check = "scripts/check-gofmt.sh"
+            }
+            ["go-vet"] {
+                glob = List("**/*.go")
+                check = "go vet ./..."
+            }
+            ["bun-lint"] {
+                glob = List("**/*.{ts,tsx,js,jsx}")
+                check = "bun lint --no-script --type-aware --max-warnings=0"
+            }
+            ["bun-fmt"] {
+                glob = List("**/*.{ts,tsx,js,jsx,mjs,css,json,toml}")
+                check = "bun fmt --no-script --check"
+            }
+            ["bun-check"] {
+                glob = List("**/*.{ts,tsx}")
+                check = "bun check --no-script"
+            }
+            ["bun-test"] {
+                glob = List("resources/js/**/*.{ts,tsx}")
+                check = "bun test resources/js"
+            }
+        }
+    }
+}

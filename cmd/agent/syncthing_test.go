@@ -107,15 +107,16 @@ func TestLocalSyncthingSupervisorRestartsAndStopsCleanly(t *testing.T) {
 		fmt.Sprintf("STARTS_FILE=%q\n", startsFile) +
 		fmt.Sprintf("STOPPED_DIR=%q\n", stoppedDir) +
 		`
+count=$(($(cat "$STARTS_FILE" 2>/dev/null | wc -l) + 1))
+# Before the start is reported, since the test may stop it right after that.
+trap 'touch "$STOPPED_DIR/stopped-$count"; exit 0' INT TERM
 echo "$$" >> "$STARTS_FILE"
-count=$(wc -l < "$STARTS_FILE" | tr -d ' ')
 echo "[AGENT] 2026/04/01 12:00:00 INFO: normal info run=$count"
 echo "[AGENT] 2026/04/01 12:00:00 WARNING: agent warn run=$count args=$*"
 echo "ERROR: agent stderr run=$count secret=` + secretKey + `" >&2
 if [ "$count" -eq 1 ]; then
 	exit 1
 fi
-trap 'touch "$STOPPED_DIR/stopped-$count"; exit 0' INT TERM
 while :; do
 	sleep 0.05
 done

@@ -26,6 +26,7 @@ function docsDevFallback(): Plugin {
 }
 
 export default defineConfig({
+    base: process.env.SITE_BASE || '/',
     root,
     plugins: [react(), docsDevFallback()],
     build: {

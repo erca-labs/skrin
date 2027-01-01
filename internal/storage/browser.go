@@ -343,17 +343,13 @@ func (b *Box) RestoreFromTrash(folderRoot, trashKey, originalPath string) (strin
 		return "", err
 	}
 
-	if _, err := os.Lstat(dst); err == nil {
-		dstRel = nextAvailableName(folderRoot, dstRel)
-		dst, err = b.Resolve(folderRoot, dstRel)
-		if err != nil {
-			return "", err
-		}
-	}
-
-	if err := os.Rename(src, dst); err != nil {
+	dst, err = TakeName(dst, restoredSuffix, func(candidate string) error {
+		return MoveNoReplace(src, candidate)
+	})
+	if err != nil {
 		return "", err
 	}
+	dstRel = path.Join(path.Dir(dstRel), filepath.Base(dst))
 	b.InvalidateSize(dst)
 
 	return dstRel, nil
@@ -421,28 +417,16 @@ func PreviewType(name string) (kind, contentType string) {
 	return t.kind, t.contentType
 }
 
-func nextAvailableName(folderRoot, rel string) string {
-	dir := path.Dir(rel)
-	base := path.Base(rel)
-	ext := path.Ext(base)
-	stem := strings.TrimSuffix(base, ext)
-
-	for i := 1; i < 1000; i++ {
-		candidate := stem + " (restored)"
-		if i > 1 {
-			candidate = stem + " (restored " + itoa(i) + ")"
-		}
-		candidate += ext
-		candRel := candidate
-		if dir != "." {
-			candRel = dir + "/" + candidate
-		}
-		if _, err := os.Lstat(filepath.Join(folderRoot, filepath.FromSlash(candRel))); os.IsNotExist(err) {
-			return candRel
-		}
+// restoredSuffix numbers the names beside a taken one: " (restored)", then " (restored 2)" to 999.
+func restoredSuffix(i int) string {
+	switch n := i - 1; {
+	case n == 1:
+		return " (restored)"
+	case n < 1000:
+		return " (restored " + itoa(n) + ")"
+	default:
+		return ""
 	}
-
-	return rel
 }
 
 func dirSize(dir string) int64 {
