@@ -138,13 +138,18 @@ split_run sh -c '[ -z "$(ls -A /state)" ]' || fail "a refused start left files i
 move="$(readme_command 'cd \/data')"
 [ -n "$move" ] || fail "found no move command in the README"
 split_run sh -c "$move" || fail "the README's move command failed"
-split_run sh -c '[ ! -e /data/skrin.sqlite ] && echo broken > /state/skrin.sqlite' || fail "the database is still in /data"
-split_run sh -c "$restore" || fail "the README's restore command failed with a state folder"
 docker run -d --name "$name-split" --network "container:$name-browser" -v "$name:/data" -v "$name-state:/state" \
     -e SKRIN_STATE_DIR=/state "$image" >/dev/null
-await docker exec "$name-split" wget -q -O /dev/null http://127.0.0.1:8080/up || fail "/up did not answer with a state folder"
+await docker exec "$name-split" wget -q -O /dev/null http://127.0.0.1:8080/up || fail "/up did not answer after the move"
 expect "200 " http://box:8080/admin/people
-docker exec "$name-split" sh -c '[ ! -e /data/skrin.sqlite ]' || fail "the database is in /data despite the state folder"
+docker exec "$name-split" sh -c '[ ! -e /data/skrin.sqlite ]' || fail "the database is still in /data after the move"
+docker stop "$name-split" >/dev/null
+
+split_run sh -c 'echo broken > /state/skrin.sqlite'
+split_run sh -c "$restore" || fail "the README's restore command failed with a state folder"
+docker start "$name-split" >/dev/null
+await docker exec "$name-split" wget -q -O /dev/null http://127.0.0.1:8080/up || fail "/up did not answer after the restore in /state"
+expect "200 " http://box:8080/admin/people
 docker stop "$name-split" >/dev/null
 
 unwritable_out="$(docker run --name "$name-unwritable" --mount type=tmpfs,destination=/data,tmpfs-mode=0555 "$image" 2>&1)" && fail "expected unwritable /data to fail"

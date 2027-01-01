@@ -19,16 +19,33 @@ func LoadDatabase() error {
 	if dir == "" {
 		return nil
 	}
+	// These directories are relative to the working directory, but a relative
+	// DATABASE_URL isn't, so the default has to be absolute.
+	path, err := filepath.Abs(filepath.Join(dir, database))
+	if err != nil {
+		return err
+	}
+	places := []string{path}
+	if dataDir := Dir(); dataDir != "" {
+		inData, err := filepath.Abs(filepath.Join(dataDir, database))
+		if err != nil {
+			return err
+		}
+		places = append(places, inData)
+	}
 
-	basePath := os.Getenv("APP_BASE_PATH")
-	env := config.ReadEnv(basePath)
+	root := config.Root()
+	env := config.ReadEnv(root)
 	if err := env.Err(); err != nil {
 		return err
 	}
 	url := env.String("DATABASE_URL", "")
 	chosen := url != ""
-	path := filepath.Join(dir, database)
 	if chosen {
+		basePath := env.String("APP_BASE_PATH", ".")
+		if !filepath.IsAbs(basePath) {
+			basePath = filepath.Join(root, basePath)
+		}
 		var ok bool
 		if path, ok = sqlitePath(url, basePath); !ok {
 			return nil
@@ -39,10 +56,7 @@ func LoadDatabase() error {
 	if err != nil {
 		return err
 	}
-	for _, other := range []string{filepath.Join(Dir(), database), filepath.Join(dir, database)} {
-		if other == database {
-			continue // No data directory is set.
-		}
+	for _, other := range places {
 		found, err := stat(other)
 		if err != nil {
 			return err

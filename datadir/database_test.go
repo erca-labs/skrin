@@ -131,6 +131,7 @@ func TestStateDirMayLinkToDataDir(t *testing.T) {
 
 func TestDatabaseURLInDotEnvIsKept(t *testing.T) {
 	split(t)
+	t.Setenv("APP_BASE_PATH", t.TempDir())
 	// A blank variable in the environment would win over .env.
 	if err := os.Unsetenv("DATABASE_URL"); err != nil {
 		t.Fatal(err)
@@ -144,5 +145,32 @@ func TestDatabaseURLInDotEnvIsKept(t *testing.T) {
 	}
 	if got := os.Getenv("DATABASE_URL"); got != "" {
 		t.Fatalf("DATABASE_URL = %q, want the one in .env", got)
+	}
+}
+
+func TestRefusesWhenTheDataDirIsTheWorkingDirectory(t *testing.T) {
+	split(t)
+	t.Setenv("SKRIN_DATA_DIR", ".")
+	writeDatabase(t, "skrin.sqlite")
+
+	if err := LoadDatabase(); err == nil {
+		t.Fatalf("LoadDatabase() accepted %s", os.Getenv("DATABASE_URL"))
+	}
+}
+
+func TestRelativeStateDirIsNotResolvedAgainstTheBasePath(t *testing.T) {
+	split(t)
+	t.Setenv("SKRIN_STATE_DIR", "state")
+	t.Setenv("APP_BASE_PATH", t.TempDir())
+	cwd, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := LoadDatabase(); err != nil {
+		t.Fatalf("LoadDatabase() error = %v", err)
+	}
+	if got, want := os.Getenv("DATABASE_URL"), "sqlite:"+cwd+"/state/skrin.sqlite"; got != want {
+		t.Fatalf("DATABASE_URL = %q, want %q", got, want)
 	}
 }
