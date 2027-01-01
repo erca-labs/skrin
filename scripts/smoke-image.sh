@@ -1,7 +1,8 @@
 #!/bin/sh
 # Boots the production Skrin image on an empty volume and checks core startup,
 # non-root execution, setup over plain HTTP, bundled Syncthing, agent binary,
-# HEIC and AVIF thumbnails, and a database backup and restore.
+# HEIC and AVIF thumbnails, a database backup and restore, and a move of the
+# database to a separate state folder.
 set -eu
 
 image="${1:?usage: smoke-image.sh <image>}"
@@ -9,8 +10,8 @@ name="skrin-smoke-$$"
 bind_dir=""
 
 cleanup() {
-    docker rm -f "$name" "$name-browser" "$name-unwritable" "$name-bind" >/dev/null 2>&1 || true
-    docker volume rm "$name" >/dev/null 2>&1 || true
+    docker rm -f "$name" "$name-split" "$name-browser" "$name-unwritable" "$name-bind" >/dev/null 2>&1 || true
+    docker volume rm "$name" "$name-state" >/dev/null 2>&1 || true
     if [ -n "$bind_dir" ] && [ -d "$bind_dir" ]; then
         docker run --rm -v "$bind_dir:/data" --entrypoint sh "$image" -c 'rm -rf /data/* /data/.[!.]* /data/..?*' >/dev/null 2>&1 || true
         rm -rf "$bind_dir"
@@ -49,6 +50,12 @@ expect() {
 xsrf() {
     docker exec "$name-browser" awk '$6 == "XSRF-TOKEN" { print $7 }' /tmp/cookies \
         | sed 's/%3D/=/g; s/%2B/+/g; s/%2F/\//g'
+}
+
+# Prints the script in the README's "docker compose run" that starts with $1.
+readme_command() {
+    sed -n "/^docker compose run --rm skrin sh -c '$1/,/'\$/p" README.md \
+        | sed "s/^docker compose run --rm skrin sh -c '//; s/'\$//"
 }
 
 docker volume create "$name" >/dev/null
@@ -110,13 +117,40 @@ code="$(docker inspect -f '{{.State.ExitCode}}' "$name")"
 
 # Break the database, and restore it with the command from the README.
 docker run --rm -v "$name:/data" "$image" sh -c 'echo broken > /data/skrin.sqlite'
-restore="$(sed -n "/^docker compose run --rm skrin sh -c '/,/'\$/p" README.md | sed "s/^docker compose run --rm skrin sh -c '//; s/'\$//")"
+restore="$(readme_command 'cd "\${SKRIN_STATE_DIR')"
 [ -n "$restore" ] || fail "found no restore command in the README"
 docker run --rm -v "$name:/data" "$image" sh -c "$restore" || fail "the README's restore command failed"
 docker start "$name" >/dev/null
 await docker exec "$name" wget -q -O /dev/null http://127.0.0.1:8080/up || fail "/up did not answer after the restore"
 expect "200 " http://box:8080/admin/people
 docker stop "$name" >/dev/null
+
+# With a separate state folder, Skrin refuses to start until the database has
+# been moved there with the command from the README. The restore works there too.
+docker volume create "$name-state" >/dev/null
+docker run --rm --user root -v "$name-state:/state" "$image" chown 10001:10001 /state
+split_run() {
+    docker run --rm -v "$name:/data" -v "$name-state:/state" -e SKRIN_STATE_DIR=/state "$image" "$@"
+}
+refused="$(split_run 2>&1)" && fail "started with an empty database next to the existing one"
+printf '%s\n' "$refused" | grep -q "there is one in /data/skrin.sqlite" || fail "expected the existing database in the error: $refused"
+split_run sh -c '[ -z "$(ls -A /state)" ]' || fail "a refused start left files in /state"
+move="$(readme_command 'cd \/data')"
+[ -n "$move" ] || fail "found no move command in the README"
+split_run sh -c "$move" || fail "the README's move command failed"
+docker run -d --name "$name-split" --network "container:$name-browser" -v "$name:/data" -v "$name-state:/state" \
+    -e SKRIN_STATE_DIR=/state "$image" >/dev/null
+await docker exec "$name-split" wget -q -O /dev/null http://127.0.0.1:8080/up || fail "/up did not answer after the move"
+expect "200 " http://box:8080/admin/people
+docker exec "$name-split" sh -c '[ ! -e /data/skrin.sqlite ]' || fail "the database is still in /data after the move"
+docker stop "$name-split" >/dev/null
+
+split_run sh -c 'echo broken > /state/skrin.sqlite'
+split_run sh -c "$restore" || fail "the README's restore command failed with a state folder"
+docker start "$name-split" >/dev/null
+await docker exec "$name-split" wget -q -O /dev/null http://127.0.0.1:8080/up || fail "/up did not answer after the restore in /state"
+expect "200 " http://box:8080/admin/people
+docker stop "$name-split" >/dev/null
 
 unwritable_out="$(docker run --name "$name-unwritable" --mount type=tmpfs,destination=/data,tmpfs-mode=0555 "$image" 2>&1)" && fail "expected unwritable /data to fail"
 printf '%s\n' "$unwritable_out" | grep -q "10001:10001" || fail "expected 10001:10001 in unwritable /data error: $unwritable_out"

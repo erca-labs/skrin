@@ -37,7 +37,6 @@ ENV APP_NAME=Skrin \
     APP_DEBUG=false \
     LOG_CHANNEL=stderr \
     SKRIN_DATA_DIR=/data \
-    DATABASE_URL=sqlite:/data/skrin.sqlite \
     SKRIN_SYNCTHING_BIN=/usr/bin/syncthing \
     SKRIN_SYNCTHING_URL=http://127.0.0.1:8384 \
     SKRIN_MAC_RELEASES=https://github.com/erca-labs/skrin/releases/latest/download \
