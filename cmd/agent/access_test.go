@@ -60,7 +60,13 @@ func TestSyncthingIsOnlyReachableByItsOwnAccount(t *testing.T) {
 		"existing install": "http://127.0.0.1:8385",
 	} {
 		t.Run(name, func(t *testing.T) {
-			home := filepath.Join(t.TempDir(), "Application Support")
+			// t.TempDir is too long for a socket on a Mac.
+			tmp, err := os.MkdirTemp("/tmp", "skrin")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = os.RemoveAll(tmp) }()
+			home := filepath.Join(tmp, "Application Support")
 			if err := os.Mkdir(home, 0o755); err != nil {
 				t.Fatal(err)
 			}
