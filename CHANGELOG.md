@@ -1,0 +1,27 @@
+# Changelog: server
+
+What's new in the Skrin server, the container image `ghcr.io/erca-labs/skrin`. The Mac app has [its own versions and changelog](macos/CHANGELOG.md).
+
+## Unreleased
+
+- **Admin → Server** shows which version is running and whether there is a newer one. Skrin asks GitHub once a day, and sends nothing about your server. Turn it off with `SKRIN_UPDATE_CHECKS=false`.
+- The server and the Mac app now have separate version numbers and changelogs.
+
+## 0.3.8 (2027-01-01)
+
+**Before you upgrade:** if you set `SKRIN_STATE_DIR` but not `DATABASE_URL`, Skrin stops at startup and says how to move the database. Nothing is lost. See "Data on a NAS" in the README.
+
+- The database is kept in `SKRIN_STATE_DIR` when that is set.
+- Uploading or restoring a file never replaces one that is already there.
+- New accounts and folders never open a directory with old files in it, for example after an older database is restored.
+- Share links and drop links stop working when the person who made them loses access to the folder.
+- A Mac that was paired before can pair again.
+- The launch screen shows while a page is slow to arrive, instead of a black screen.
+
+## 0.3.7 (2026-12-31)
+
+- The same as 0.3.6, built on other machines.
+
+## 0.3.6 (2026-12-31)
+
+- First public release.
