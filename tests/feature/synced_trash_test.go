@@ -5,7 +5,10 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
+	"app/accounts"
+	"app/internal/storage"
 	"app/models"
 	"app/tests"
 )
@@ -54,22 +57,22 @@ func TestFilesDeletedOnAMacAreInTrash(t *testing.T) {
 	// Only editors see or touch them.
 	plan := url.Values{"path": {"Docs/Plan.txt"}}
 	viewer := invitePerson(t, owner, "alex@family.local", "Alex", "alex password 123")
-	viewer.Post("/trash/synced/2/restore", plan).AssertForbidden()
+	viewer.Post("/trash/synced/2/restore?"+plan.Encode(), nil).AssertForbidden()
 	owner.Post("/folders/2/members", url.Values{"user_id": {"2"}, "role": {models.MemberRoleViewer}})
 	viewer.Get("/status").AssertOK()
 	viewer.Get("/trash").AssertOK().AssertPropCount("syncedItems", 0)
-	viewer.Post("/trash/synced/2/restore", plan).AssertForbidden()
+	viewer.Post("/trash/synced/2/restore?"+plan.Encode(), nil).AssertForbidden()
 	viewer.Delete("/trash/synced/2?" + plan.Encode()).AssertForbidden()
 
 	// Restoring brings back the newest copy. What was there before is version history again.
-	owner.Post("/trash/synced/2/restore", plan).AssertRedirect("/trash")
+	owner.Post("/trash/synced/2/restore?"+plan.Encode(), nil).AssertRedirect("/trash")
 	if data, err := os.ReadFile(filepath.Join(root, "Docs", "Plan.txt")); err != nil || string(data) != "newest" {
 		t.Fatalf("Plan.txt = %q, %v", data, err)
 	}
 	owner.Get("/trash").AssertPropCount("syncedItems", 0)
 	owner.Get("/history").AssertPropCount("versions", 3)
-	owner.Post("/trash/synced/2/restore", url.Values{"path": {"Nothing.txt"}}).AssertNotFound()
-	owner.Post("/trash/synced/2/restore", url.Values{"path": {"../1/Nothing.txt"}}).AssertNotFound()
+	owner.Post("/trash/synced/2/restore?path=Nothing.txt", nil).AssertNotFound()
+	owner.Post("/trash/synced/2/restore?path=../1/Nothing.txt", nil).AssertNotFound()
 
 	// Copies of a file that's there are never deleted, such as from a page that's out of date.
 	owner.Delete("/trash/synced/2?" + plan.Encode()).AssertRedirect("/trash")
@@ -88,4 +91,35 @@ func TestFilesDeletedOnAMacAreInTrash(t *testing.T) {
 	owner.Delete("/trash/1").AssertRedirect("/trash")
 	owner.Get("/trash").AssertPropCount("items", 0).AssertPropCount("syncedItems", 0)
 	gone(filepath.Join(root, ".stversions", "Budget~20261224-101500.xlsx"))
+
+	// The same goes for what is purged by itself, and for a file whose directory got another name in the meantime.
+	put(".stversions/Docs/Note~20261224-101500.txt", "before")
+	put("Docs/Note.txt", "now")
+	owner.Post("/folders/2/trash", url.Values{"path": {"Docs/Note.txt"}})
+	owner.Put("/folders/2/rename", url.Values{"path": {"Docs"}, "name": {"Papers"}})
+	owner.Get("/trash").AssertPropCount("items", 1).AssertPropCount("syncedItems", 0)
+	box, err := storage.New(dataDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res, err := accounts.PurgeExpiredTrash(owner.Context(), box, nil, time.Nanosecond); err != nil || res.Items != 1 {
+		t.Fatalf("purged %+v, %v", res, err)
+	}
+	owner.Get("/trash").AssertPropCount("items", 0).AssertPropCount("syncedItems", 0)
+	gone(filepath.Join(root, ".stversions", "Docs", "Note~20261224-101500.txt"))
+
+	// A name can start or end with a space, and it's not the file without it.
+	spaced := put(".stversions/ List ~20261224-101500", "with spaces")
+	plain := put(".stversions/List~20261224-101500", "without")
+	owner.Get("/trash").AssertPropCount("syncedItems", 2)
+	owner.Delete("/trash/synced/2?path=" + url.QueryEscape(" List ")).AssertRedirect("/trash")
+	gone(spaced)
+	if _, err := os.Stat(plain); err != nil {
+		t.Fatal(err)
+	}
+	put(".stversions/ List ~20261224-101500", "with spaces")
+	owner.Post("/trash/synced/2/restore?path="+url.QueryEscape(" List "), nil).AssertRedirect("/trash")
+	if data, err := os.ReadFile(filepath.Join(root, " List ")); err != nil || string(data) != "with spaces" {
+		t.Fatalf("restored %q, %v", data, err)
+	}
 }

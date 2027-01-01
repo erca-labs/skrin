@@ -57,7 +57,7 @@ interface Props {
 
 function restoreItem(item: TrashEntry | SyncedEntry) {
     if (item.id === undefined) {
-        router.post(`/trash/synced/${item.folder_id}/restore`, { path: item.original_path });
+        router.post(`/trash/synced/${item.folder_id}/restore?path=${encodeURIComponent(item.original_path)}`);
     } else {
         router.post(`/trash/${item.id}/restore`);
     }

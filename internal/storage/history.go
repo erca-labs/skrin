@@ -91,7 +91,11 @@ func ListVersions(folderRoot string) ([]VersionEntry, error) {
 
 // FileVersions lists the previous copies of one file, newest first. It reads only the directory they are in.
 func (b *Box) FileVersions(folderRoot, relPath string) ([]VersionEntry, error) {
-	rel := CleanRel(relPath)
+	return b.versionsAt(folderRoot, CleanRel(relPath))
+}
+
+// versionsAt is FileVersions for a clean path.
+func (b *Box) versionsAt(folderRoot, rel string) ([]VersionEntry, error) {
 	if rel == "" || HasHiddenPart(rel) {
 		return nil, ErrInvalidPath
 	}
@@ -163,7 +167,7 @@ func (b *Box) RestoreVersion(folderRoot, versionRel string) (string, error) {
 		return "", err
 	}
 
-	origRel, _ := parseVersionName(CleanRel(versionRel), time.Now().UTC())
+	origRel, _ := parseVersionName(cleanExact(versionRel), time.Now().UTC())
 	if HasHiddenPart(origRel) {
 		return "", ErrInvalidPath
 	}

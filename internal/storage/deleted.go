@@ -21,8 +21,9 @@ type TrashedPath struct {
 	At   time.Time
 }
 
-// SplitVersions sorts the copies in .stversions into files that were deleted on a synced Mac, with only the newest
-// copy of each, and all other copies. Every file's copies end up in one of the two, newest first.
+// SplitVersions sorts the copies in .stversions into files that were deleted on a synced Mac and the copies of all
+// other files, newest first. Every file is in one of the two. A deleted file has only its newest copy, the one that
+// comes back. Its other copies are among the earlier ones again once it's restored.
 //
 // Syncthing keeps the same kind of copy when a file is deleted, moved or replaced. So a file counts as deleted when
 // nothing is at its path, unless it's found somewhere else or someone moved it to Trash in Skrin. When in doubt it
@@ -198,7 +199,7 @@ func readStart(name string) ([]byte, error) {
 
 // RestoreDeleted brings back the newest copy of a file that was deleted on a synced Mac.
 func (b *Box) RestoreDeleted(folderRoot, relPath string) (string, error) {
-	versions, err := b.FileVersions(folderRoot, relPath)
+	versions, err := b.versionsAt(folderRoot, cleanExact(relPath))
 	if err != nil {
 		return "", err
 	}
@@ -211,7 +212,7 @@ func (b *Box) RestoreDeleted(folderRoot, relPath string) (string, error) {
 
 // DeleteVersions deletes every copy of a deleted file for good. Copies of a file that's there again stay.
 func (b *Box) DeleteVersions(folderRoot, relPath string) error {
-	versions, err := b.FileVersions(folderRoot, relPath)
+	versions, err := b.versionsAt(folderRoot, cleanExact(relPath))
 	if err != nil {
 		return err
 	}
@@ -254,14 +255,15 @@ func (b *Box) deleteCopies(folderRoot string, versions []VersionEntry) error {
 }
 
 // moveVersions lets the earlier copies follow a file or directory that was moved in Skrin. Otherwise they'd look like
-// copies of a file that was deleted. The move itself is done, so a copy that can't follow is only logged.
-func (b *Box) moveVersions(folderRoot, from, to string) {
+// copies of a file that was deleted. Copies of what was moved to Trash in Skrin stay, as Trash knows them by their path.
+// The move itself is done, so a copy that can't follow is only logged.
+func (b *Box) moveVersions(folderRoot, from, to string, trashed []TrashedPath) {
 	info, err := os.Lstat(filepath.Join(folderRoot, filepath.FromSlash(to)))
 	if err == nil {
 		if info.IsDir() {
-			err = b.moveVersionsBelow(folderRoot, from, to)
+			err = b.moveVersionsBelow(folderRoot, from, to, trashed)
 		} else {
-			err = b.moveVersionsOf(folderRoot, from, to)
+			err = b.moveVersionsOf(folderRoot, from, to, trashed)
 		}
 	}
 	if err != nil {
@@ -269,13 +271,16 @@ func (b *Box) moveVersions(folderRoot, from, to string) {
 	}
 }
 
-func (b *Box) moveVersionsOf(folderRoot, from, to string) error {
+func (b *Box) moveVersionsOf(folderRoot, from, to string, trashed []TrashedPath) error {
 	versions, err := b.FileVersions(folderRoot, from)
 	if err != nil {
 		return err
 	}
 	var failed error
 	for _, v := range versions {
+		if inTrash(trashed, v) {
+			continue
+		}
 		target := to
 		if match := stVersionRe.FindStringSubmatch(path.Base(v.VersionPath)); match != nil {
 			ext := path.Ext(to)
@@ -287,23 +292,28 @@ func (b *Box) moveVersionsOf(folderRoot, from, to string) error {
 	return failed
 }
 
-func (b *Box) moveVersionsBelow(folderRoot, from, to string) error {
-	err := b.moveCopy(folderRoot, from, to)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil // no copies in there
-	}
-	if !errors.Is(err, fs.ErrExist) {
-		return err
+func (b *Box) moveVersionsBelow(folderRoot, from, to string, trashed []TrashedPath) error {
+	staying := slices.ContainsFunc(trashed, func(t TrashedPath) bool {
+		return isAtOrBelow(t.Path, from) || isAtOrBelow(from, t.Path)
+	})
+	if !staying {
+		err := b.moveCopy(folderRoot, from, to)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // no copies in there
+		}
+		if !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+		// An earlier directory at the new path left copies too, so these go in between them.
 	}
 
-	// An earlier directory at the new path left copies too, so these go in between them.
 	entries, err := ListVersions(folderRoot)
 	if err != nil {
 		return err
 	}
 	var failed error
 	for _, v := range entries {
-		if below, ok := strings.CutPrefix(v.VersionPath, from+"/"); ok {
+		if below, ok := strings.CutPrefix(v.VersionPath, from+"/"); ok && !inTrash(trashed, v) {
 			failed = errors.Join(failed, b.moveCopy(folderRoot, v.VersionPath, to+"/"+below))
 		}
 	}

@@ -45,6 +45,9 @@ func PurgeExpiredTrash(ctx context.Context, box *storage.Box, eng engine.SyncEng
 			if err := box.DeleteTrashed(item.TrashKey); err != nil && !os.IsNotExist(err) {
 				return result, err
 			}
+			if err := deleteEarlierCopies(ctx, box, item); err != nil {
+				return result, err
+			}
 		}
 		if err := model.Delete(ctx, &item); err != nil {
 			return result, err
@@ -68,6 +71,21 @@ func PurgeExpiredTrash(ctx context.Context, box *storage.Box, eng engine.SyncEng
 	}
 
 	return result, nil
+}
+
+// deleteEarlierCopies deletes the copies from before the item was moved to Trash. Without the item they'd look like a
+// file that was deleted on a Mac.
+func deleteEarlierCopies(ctx context.Context, box *storage.Box, item models.TrashItem) error {
+	folders, err := model.Query[models.Folder]().WhereEq("id", item.FolderID).Get(ctx)
+	if err != nil || len(folders) == 0 {
+		return err
+	}
+	root, err := box.FolderRoot(folders[0].DiskPath)
+	if err != nil {
+		return err
+	}
+
+	return box.DeleteVersionsInTrash(root, storage.TrashedPath{Path: item.OriginalPath, At: item.DeletedAt})
 }
 
 // deleteFolderForGood deletes a top-level folder and everything kept from it:

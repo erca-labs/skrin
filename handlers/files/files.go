@@ -383,7 +383,11 @@ func Rename(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	renamed, err := box.Rename(root, input.Path, input.Name)
+	trashed, err := services.TrashedPaths(r, access.Folder.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	renamed, err := box.Rename(root, input.Path, input.Name, trashed...)
 	if err != nil {
 		return mapStorageError("name", err)
 	}
@@ -412,7 +416,11 @@ func Move(r *web.Request) *web.Response {
 		return moveSeveral(r, access, root, input.Paths, input.TargetDir)
 	}
 
-	moved, err := box.Move(root, input.Path, input.TargetDir)
+	trashed, err := services.TrashedPaths(r, access.Folder.ID)
+	if err != nil {
+		return web.Fail(err)
+	}
+	moved, err := box.Move(root, input.Path, input.TargetDir, trashed...)
 	if err != nil {
 		return mapStorageError("target_dir", err)
 	}

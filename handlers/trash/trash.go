@@ -15,8 +15,6 @@ import (
 	"go.laravel.com/db"
 	"go.laravel.com/inertia"
 	"go.laravel.com/model"
-	"go.laravel.com/validation"
-	"go.laravel.com/validation/rule"
 	"go.laravel.com/web"
 
 	"app/accounts"
@@ -45,16 +43,6 @@ type syncedView struct {
 	Kind         string `json:"kind"`
 	Size         int64  `json:"size"`
 	DeletedAt    string `json:"deleted_at"`
-}
-
-type syncedForm struct {
-	Path string `json:"path"`
-}
-
-func (f *syncedForm) Rules() validation.Rules {
-	return validation.For(f,
-		rule.Field(&f.Path, rule.Required),
-	)
 }
 
 type trashFolderView struct {
@@ -332,12 +320,8 @@ func RestoreSynced(r *web.Request) *web.Response {
 	if res != nil {
 		return res
 	}
-	input, err := r.Validate[syncedForm]()
-	if err != nil {
-		return web.Fail(err)
-	}
 
-	restored, err := services.From(r).Box.RestoreDeleted(root, input.Path)
+	restored, err := services.From(r).Box.RestoreDeleted(root, syncedPath(r))
 	if err != nil {
 		if errors.Is(err, storage.ErrInvalidPath) || errors.Is(err, fs.ErrNotExist) {
 			return web.Abort(http.StatusNotFound)
@@ -358,8 +342,7 @@ func DestroySynced(r *web.Request) *web.Response {
 		return res
 	}
 
-	// A DELETE has no body, so the path is in the query.
-	if err := services.From(r).Box.DeleteVersions(root, r.URL.Query().Get("path")); err != nil {
+	if err := services.From(r).Box.DeleteVersions(root, syncedPath(r)); err != nil {
 		if errors.Is(err, storage.ErrInvalidPath) {
 			return web.Abort(http.StatusNotFound)
 		}
@@ -368,6 +351,12 @@ func DestroySynced(r *web.Request) *web.Response {
 	}
 
 	return web.RedirectRoute("trash")
+}
+
+// syncedPath reads the path from the address as it is. Form input loses the spaces around it, and then the path could be
+// another file's.
+func syncedPath(r *web.Request) string {
+	return r.URL.Query().Get("path")
 }
 
 // loadSyncedRoot finds where the folder in the address is on disk, for its editors only.

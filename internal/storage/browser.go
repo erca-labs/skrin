@@ -43,7 +43,13 @@ func (b *Box) FolderRoot(diskPath string) (string, error) {
 
 // CleanRel normalizes a user-supplied relative directory path using forward slashes.
 func CleanRel(rel string) string {
-	normalized := norm.NFC.String(strings.ReplaceAll(strings.TrimSpace(rel), "\\", "/"))
+	return cleanExact(strings.TrimSpace(rel))
+}
+
+// cleanExact is CleanRel for a path that Skrin sent itself. A file from a Mac can have a name that starts or ends
+// with a space, and without it the path would be another file's.
+func cleanExact(rel string) string {
+	normalized := norm.NFC.String(strings.ReplaceAll(rel, "\\", "/"))
 	normalized = strings.TrimPrefix(normalized, "/")
 	cleaned := path.Clean(normalized)
 	if cleaned == "." || cleaned == "" {
@@ -183,8 +189,9 @@ func (b *Box) MakeDir(folderRoot, relDir, name string) (string, error) {
 	return rel, nil
 }
 
-// Rename renames an item inside its current directory under folderRoot.
-func (b *Box) Rename(folderRoot, relPath, newName string) (string, error) {
+// Rename renames an item inside its current directory under folderRoot. Its earlier copies follow, except those of
+// what is in Trash.
+func (b *Box) Rename(folderRoot, relPath, newName string, trashed ...TrashedPath) (string, error) {
 	validName, err := ValidateName(newName)
 	if err != nil {
 		return "", err
@@ -221,13 +228,13 @@ func (b *Box) Rename(folderRoot, relPath, newName string) (string, error) {
 		return "", err
 	}
 	b.InvalidateSize(src, dst)
-	b.moveVersions(folderRoot, cleaned, dstRel)
+	b.moveVersions(folderRoot, cleaned, dstRel, trashed)
 
 	return dstRel, nil
 }
 
-// Move relocates relPath into targetDir (both relative to folderRoot).
-func (b *Box) Move(folderRoot, relPath, targetDir string) (string, error) {
+// Move relocates relPath into targetDir (both relative to folderRoot). Its earlier copies follow as they do in Rename.
+func (b *Box) Move(folderRoot, relPath, targetDir string, trashed ...TrashedPath) (string, error) {
 	cleanedSrc := CleanRel(relPath)
 	cleanedTarget := CleanRel(targetDir)
 	if cleanedSrc == "" || HasHiddenPart(cleanedSrc) || HasHiddenPart(cleanedTarget) {
@@ -264,7 +271,7 @@ func (b *Box) Move(folderRoot, relPath, targetDir string) (string, error) {
 		return "", err
 	}
 	b.InvalidateSize(src, dst)
-	b.moveVersions(folderRoot, cleanedSrc, dstRel)
+	b.moveVersions(folderRoot, cleanedSrc, dstRel, trashed)
 
 	return dstRel, nil
 }

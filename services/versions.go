@@ -18,6 +18,29 @@ type FolderVersions struct {
 	Earlier []storage.VersionEntry // all other copies
 }
 
+// TrashedPaths returns what is in Trash from one folder.
+func TrashedPaths(ctx context.Context, folderID int64) ([]storage.TrashedPath, error) {
+	trashed, err := trashedPaths(ctx, []int64{folderID})
+
+	return trashed[folderID], err
+}
+
+func trashedPaths(ctx context.Context, folderIDs []int64) (map[int64][]storage.TrashedPath, error) {
+	trashed := make(map[int64][]storage.TrashedPath)
+	if len(folderIDs) == 0 {
+		return trashed, nil
+	}
+	items, err := model.Query[models.TrashItem]().WhereIn("folder_id", folderIDs).Get(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, item := range items {
+		trashed[item.FolderID] = append(trashed[item.FolderID], storage.TrashedPath{Path: item.OriginalPath, At: item.DeletedAt})
+	}
+
+	return trashed, nil
+}
+
 // VersionsProp returns a prop made from the copies in the given folders. It's loaded as StatsProp is, since the stats
 // tell a deleted file from one that was moved.
 func (s *Services) VersionsProp[T any](ctx context.Context, folders []models.Folder, build func([]FolderVersions) T) (*inertia.Prop, error) {
@@ -32,15 +55,9 @@ func (s *Services) VersionsProp[T any](ctx context.Context, folders []models.Fol
 		roots = append(roots, root)
 	}
 
-	trashed := make(map[int64][]storage.TrashedPath)
-	if len(ids) > 0 {
-		items, err := model.Query[models.TrashItem]().WhereIn("folder_id", ids).Get(ctx)
-		if err != nil {
-			return nil, err
-		}
-		for _, item := range items {
-			trashed[item.FolderID] = append(trashed[item.FolderID], storage.TrashedPath{Path: item.OriginalPath, At: item.DeletedAt})
-		}
+	trashed, err := trashedPaths(ctx, ids)
+	if err != nil {
+		return nil, err
 	}
 
 	return s.StatsProp(roots, func(counted map[string]storage.FolderStats) T {

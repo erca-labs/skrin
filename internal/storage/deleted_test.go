@@ -186,3 +186,24 @@ func TestEarlierCopiesFollowAFileMovedInSkrin(t *testing.T) {
 	_, earlier = f.split()
 	expectPaths(t, "earlier", earlier, "Archive/Docs/Money.v2~20261224-100000.numbers")
 }
+
+func TestEarlierCopiesOfWhatIsInTrashStayWhenTheirDirectoryMoves(t *testing.T) {
+	f := newVersionsFolder(t)
+	f.put("Docs/Plan.txt", "now", 1)
+	f.put(".stversions/Docs/Plan~20261224-100000.txt", "before", 2)
+	f.put(".stversions/Docs/Note~20261224-100000.txt", "trashed", 3)
+	note := storage.TrashedPath{Path: "Docs/Note.txt", At: time.Date(2026, 12, 25, 0, 0, 0, 0, time.Local)}
+
+	if _, err := f.box.Rename(f.root, "Docs", "Papers", note); err != nil {
+		t.Fatal(err)
+	}
+	deleted, earlier := f.split(note)
+	expectPaths(t, "deleted", deleted)
+	expectPaths(t, "earlier", earlier, "Docs/Note~20261224-100000.txt", "Papers/Plan~20261224-100000.txt")
+
+	if err := f.box.DeleteVersionsInTrash(f.root, note); err != nil {
+		t.Fatal(err)
+	}
+	_, earlier = f.split()
+	expectPaths(t, "earlier", earlier, "Papers/Plan~20261224-100000.txt")
+}

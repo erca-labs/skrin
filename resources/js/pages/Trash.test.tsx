@@ -32,7 +32,7 @@ test('lists files deleted on a Mac with the others, newest first, and restores b
     expect(screen.getByText(/in Trash now/)).toHaveTextContent('4');
 
     fireEvent.click(restore[0]);
-    expect(post).toHaveBeenLastCalledWith('/trash/synced/4/restore', { path: 'Money/Budget.xlsx' });
+    expect(post).toHaveBeenLastCalledWith('/trash/synced/4/restore?path=Money%2FBudget.xlsx');
     fireEvent.click(restore[1]);
     expect(post).toHaveBeenLastCalledWith('/trash/7/restore');
 });
