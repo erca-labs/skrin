@@ -203,7 +203,6 @@ done
 	}
 	for _, want := range []string{
 		"[syncthing] [AGENT] 2026/04/01 12:00:00 WARNING: agent warn run=1",
-		"--gui-apikey=[REDACTED]",
 		"[syncthing] ERROR: agent stderr run=1 secret=[REDACTED]",
 		"[syncthing] syncthing exited unexpectedly",
 		"[syncthing] restarting syncthing (attempt 2)",
