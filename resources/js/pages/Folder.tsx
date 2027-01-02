@@ -152,15 +152,18 @@ function parentDir(path: string): string {
 }
 
 function remapPathByRenames(targetPath: string, renames: RenameDelta[]): string | null {
+    let current = targetPath;
+    let changed = false;
     for (const rn of renames) {
-        if (targetPath === rn.from) {
-            return rn.to;
-        }
-        if (targetPath.startsWith(`${rn.from}/`)) {
-            return `${rn.to}${targetPath.slice(rn.from.length)}`;
+        if (current === rn.from) {
+            current = rn.to;
+            changed = true;
+        } else if (current.startsWith(`${rn.from}/`)) {
+            current = `${rn.to}${current.slice(rn.from.length)}`;
+            changed = true;
         }
     }
-    return null;
+    return changed ? current : null;
 }
 
 function isPathOrAncestorRemoved(targetPath: string, removed: string[]): boolean {
@@ -404,6 +407,7 @@ export default function Folder({
         });
         const stopFinish = router.on('finish', () => {
             reloadingRef.current = false;
+            pendingDeltasRef.current = [];
         });
         return () => {
             stopBefore();

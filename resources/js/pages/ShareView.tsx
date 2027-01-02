@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PublicLayout } from '@/layouts/PublicLayout';
 import { formatBytes, formatDate } from '@/lib/format';
-import { useShareRealtime } from '@/lib/realtime';
+import { type RealtimeCursor, useShareRealtime } from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
 import { formatChangeSummaryToast, pushToast } from '@/lib/toast';
 import type { Entry } from '@/pages/Folder';
@@ -25,6 +25,7 @@ interface Props {
     previewKind: PreviewKind;
     entries: Entry[];
     expiresAt: string;
+    realtime?: RealtimeCursor;
 }
 
 function sortShareEntries(items: Entry[]): Entry[] {
@@ -47,7 +48,7 @@ function revokedMessage(reason: string): string {
     }
 }
 
-export default function ShareView({ slug, name, kind, size, previewKind, entries, expiresAt }: Props) {
+export default function ShareView({ slug, name, kind, size, previewKind, entries, expiresAt, realtime }: Props) {
     const [liveSize, setLiveSize] = useState(size);
     const [liveEntries, setLiveEntries] = useState(entries);
     const [previewItem, setPreviewItem] = useState<Entry | null>(null);
@@ -59,6 +60,7 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
     useEffect(() => setLiveEntries(entries), [entries]);
 
     useShareRealtime(slug, {
+        cursor: realtime,
         onMessage: (msg) => {
             if (msg.type !== 'share.entries') {
                 return;
@@ -125,9 +127,23 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
                     const nextProps = page.props as Partial<Props>;
                     if (typeof nextProps.size === 'number') {
                         setLiveSize(nextProps.size);
+                        if (kind === 'file') {
+                            setPreviewRevision((rev) => rev + 1);
+                        }
                     }
                     if (Array.isArray(nextProps.entries)) {
                         setLiveEntries(nextProps.entries);
+                        if (previewItem) {
+                            const match = nextProps.entries.find((item) => item.path === previewItem.path);
+                            if (!match) {
+                                setPreviewItem(null);
+                                setNotice(`${previewItem.name} was removed.`);
+                                pushToast({ message: `${previewItem.name} was removed.` });
+                            } else {
+                                setPreviewItem(match);
+                                setPreviewRevision((rev) => rev + 1);
+                            }
+                        }
                     }
                 },
             });

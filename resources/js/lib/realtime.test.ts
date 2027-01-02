@@ -172,6 +172,28 @@ describe('RealtimeClient', () => {
         client.stop();
     });
 
+    test('seeds initial server cursor before first WebSocket connect to replay missed events', () => {
+        const client = new RealtimeClient({
+            path: '/ws',
+            webSocketFactory: (url) => new FakeWebSocket(url) as unknown as WebSocket,
+        });
+        client.seedCursor({ seq: 0, server_id: 'srv-init' });
+        client.start();
+
+        expect(FakeWebSocket.instances).toHaveLength(1);
+        expect(FakeWebSocket.instances[0].url).toContain('server=srv-init');
+
+        client.stop();
+        client.resetCursor();
+        client.seedCursor({ seq: 14, server_id: 'srv-init-2' });
+        client.start();
+
+        expect(FakeWebSocket.instances).toHaveLength(2);
+        expect(FakeWebSocket.instances[1].url).toContain('since=14');
+        expect(FakeWebSocket.instances[1].url).toContain('server=srv-init-2');
+        client.stop();
+    });
+
     test('identifies own tab origin for self-echo toast suppression', () => {
         setClientIdForTesting('tab-self-123');
         expect(getClientId()).toBe('tab-self-123');

@@ -150,7 +150,7 @@ func Connect(r *web.Request) *web.Response {
 			})
 			return
 		}
-		if !isSessionActive(appCtx, svc, sub.SessionID(), userAuthID) {
+		if !isSessionActive(appCtx, svc, sub, userAuthID) {
 			SendRevokedAndClose(hr.Context(), conn, rt.RevokedPayload{
 				Scope:  rt.ScopeSession,
 				Reason: rt.ReasonSessionRevoked,
@@ -168,26 +168,43 @@ func Connect(r *web.Request) *web.Response {
 			PingInterval: svc.WSPingInterval,
 			PongTimeout:  svc.WSPongTimeout,
 			CheckSession: func(ctx context.Context) bool {
-				return isSessionActive(ctx, svc, sub.SessionID(), userAuthID)
+				return isSessionActive(ctx, svc, sub, userAuthID)
 			},
 		})
 	}))(r)
 }
 
 // isSessionActive performs a read-only check against the session store to verify
-// that sessionID still exists, has not expired, and belongs to userAuthID.
-func isSessionActive(ctx context.Context, svc *services.Services, sessionID, userAuthID string) bool {
-	store := svc.SessionStore()
-	if store == nil || sessionID == "" {
+// that the subscriber's session still exists, has not expired, and belongs to userAuthID,
+// decrypting the payload when SESSION_ENCRYPT is enabled and honoring the brief rebind
+// grace window while a regenerated session ID is being persisted.
+func isSessionActive(ctx context.Context, svc *services.Services, sub *rt.UserSubscription, userAuthID string) bool {
+	reader := svc.SessionReader()
+	sessionID := sub.SessionID()
+	if reader.Store == nil || sessionID == "" {
 		return true
 	}
-	raw, err := store.Read(ctx, sessionID)
+	raw, err := reader.Store.Read(ctx, sessionID)
 	if err != nil {
 		// Transient store error: fail open for this tick rather than kicking everyone out.
 		return true
 	}
 	if raw == nil {
-		return false
+		return sub.IsRebindGraceActive != nil && sub.IsRebindGraceActive()
+	}
+	if sub.MarkSessionPersisted != nil {
+		sub.MarkSessionPersisted()
+	}
+	if reader.Encrypt {
+		if reader.Encrypter == nil {
+			return false
+		}
+		decrypted, err := reader.Encrypter.DecryptString(string(raw))
+		if err != nil {
+			raw = nil
+		} else {
+			raw = []byte(decrypted)
+		}
 	}
 	s := session.New(sessionID, raw)
 	uid, ok := s.Value[string](session.UserIDKey)
@@ -218,6 +235,17 @@ func ServeLoop(parentCtx context.Context, conn *websocket.Conn, cfg LoopConfig) 
 	ctx, cancel := context.WithCancel(parentCtx)
 	defer cancel()
 
+	// Abort before writing hello or any buffered replay frames if already revoked/closed.
+	select {
+	case payload := <-cfg.Revoked:
+		SendRevokedAndClose(ctx, conn, payload)
+		return
+	case <-cfg.Closed:
+		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+		return
+	default:
+	}
+
 	// Send initial hello and any buffered replay events.
 	if err := writeMessage(ctx, conn, rt.Message{
 		Type:     rt.TypeHello,
@@ -228,6 +256,15 @@ func ServeLoop(parentCtx context.Context, conn *websocket.Conn, cfg LoopConfig) 
 		return
 	}
 	for _, msg := range cfg.Replay {
+		select {
+		case payload := <-cfg.Revoked:
+			SendRevokedAndClose(ctx, conn, payload)
+			return
+		case <-cfg.Closed:
+			_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+			return
+		default:
+		}
 		if err := writeMessage(ctx, conn, msg); err != nil {
 			return
 		}

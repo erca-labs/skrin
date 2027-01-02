@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/button';
 import { PublicLayout } from '@/layouts/PublicLayout';
 import { formatBytes, formatDate } from '@/lib/format';
 import { droppedFilesOnly, hasDirectory, type PickedFile, pickedFromInput, takeDropped } from '@/lib/pickedFiles';
-import { useShareRealtime } from '@/lib/realtime';
+import { type RealtimeCursor, useShareRealtime } from '@/lib/realtime';
 import { dropUploadQueue, useRefreshAfterUploads, useUploadItems } from '@/lib/uploadQueue';
 
 interface Props {
@@ -18,6 +18,7 @@ interface Props {
     maxBytes?: number;
     uploadedBytes?: number;
     remainingBytes?: number;
+    realtime?: RealtimeCursor;
 }
 
 function revokedMessage(reason: string): string {
@@ -31,7 +32,7 @@ function revokedMessage(reason: string): string {
     }
 }
 
-export default function ShareDrop({ slug, name, expiresAt, maxBytes, uploadedBytes, remainingBytes }: Props) {
+export default function ShareDrop({ slug, name, expiresAt, maxBytes, uploadedBytes, remainingBytes, realtime }: Props) {
     const uploads = useUploadItems(dropUploadQueue);
     const [liveMaxBytes, setLiveMaxBytes] = useState(maxBytes);
     const [liveUploadedBytes, setLiveUploadedBytes] = useState(uploadedBytes);
@@ -65,6 +66,7 @@ export default function ShareDrop({ slug, name, expiresAt, maxBytes, uploadedByt
     }
 
     useShareRealtime(slug, {
+        cursor: realtime,
         onMessage: (msg) => {
             if (msg.type !== 'share.drop') {
                 return;

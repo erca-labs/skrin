@@ -27,10 +27,12 @@ import (
 const ClientIDHeader = "X-Skrin-Client-ID"
 
 type engineWatcherState struct {
-	mu           sync.Mutex
-	cursor       int64
-	anchored     bool
-	lastEngineUp *bool
+	mu                  sync.Mutex
+	cursor              int64
+	anchored            bool
+	everAnchored        bool
+	needsRecoveryResync bool
+	lastEngineUp        *bool
 }
 
 // OriginFromRequest extracts and sanitizes the per-tab client origin ID header.
@@ -43,6 +45,16 @@ func OriginFromRequest(r *web.Request) string {
 		raw = raw[:64]
 	}
 	return raw
+}
+
+// FolderAudienceWithGen captures the hub's revocation generation before querying
+// folder membership so concurrent revocations cannot be undone by stale snapshots.
+func (s *Services) FolderAudienceWithGen(ctx context.Context, folder models.Folder) (viewers []int64, editors []int64, gen uint64) {
+	if s != nil && s.Realtime != nil {
+		gen = s.Realtime.AudienceGen()
+	}
+	viewers, editors = s.FolderAudience(ctx, folder)
+	return viewers, editors, gen
 }
 
 // FolderAudience returns all users who can view folder and the subset who can edit it.
@@ -218,8 +230,8 @@ func (s *Services) PublishFolderFilesChanged(
 		summary = inferSummary(primaryUpserts, removed, renames)
 	}
 
-	viewers, _ := s.FolderAudience(ctx, folder)
-	s.Realtime.PublishFolderEntries(viewers, origin, realtime.FolderEntriesPayload{
+	viewers, _, audienceGen := s.FolderAudienceWithGen(ctx, folder)
+	s.Realtime.PublishFolderEntriesWithGen(viewers, audienceGen, origin, realtime.FolderEntriesPayload{
 		FolderID:       folder.ID,
 		FolderName:     folder.Name,
 		Upserts:        upserts,
@@ -339,13 +351,13 @@ func (s *Services) PublishFolderCreated(ctx context.Context, folder models.Folde
 	if s == nil || s.Realtime == nil {
 		return
 	}
-	viewers, _ := s.FolderAudience(ctx, folder)
+	viewers, _, audienceGen := s.FolderAudienceWithGen(ctx, folder)
 	for _, uid := range viewers {
 		card, ok := s.folderCardForUser(ctx, uid, folder)
 		if !ok {
 			continue
 		}
-		s.Realtime.PublishToUsers([]int64{uid}, realtime.Message{
+		s.Realtime.PublishToUsersForFolder([]int64{uid}, folder.ID, audienceGen, realtime.Message{
 			Type:   realtime.TypeFoldersChanged,
 			Origin: origin,
 			Payload: realtime.FoldersChangedPayload{
@@ -427,6 +439,7 @@ func (s *Services) PublishFolderDeleted(ctx context.Context, folder models.Folde
 			Type:   realtime.TypeTrashChanged,
 			Origin: origin,
 			Payload: realtime.TrashChangedPayload{
+				FolderID: folder.ID,
 				FolderUpserts: []realtime.TrashFolderPayload{{
 					ID:        folder.ID,
 					Name:      folder.Name,
@@ -450,6 +463,7 @@ func (s *Services) PublishFolderRestored(ctx context.Context, folder models.Fold
 			Type:   realtime.TypeTrashChanged,
 			Origin: origin,
 			Payload: realtime.TrashChangedPayload{
+				FolderID:         folder.ID,
 				RemovedFolderIDs: []int64{folder.ID},
 			},
 		})
@@ -465,6 +479,7 @@ func (s *Services) PublishTrashFolderDestroyed(ownerID, folderID int64, origin s
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
+			FolderID:         folderID,
 			RemovedFolderIDs: []int64{folderID},
 		},
 	})
@@ -475,11 +490,12 @@ func (s *Services) PublishTrashItemAdded(ctx context.Context, folder models.Fold
 	if s == nil || s.Realtime == nil {
 		return
 	}
-	_, editors := s.FolderAudience(ctx, folder)
-	s.Realtime.PublishToUsers(editors, realtime.Message{
+	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
+	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
+			FolderID: folder.ID,
 			Upserts: []realtime.TrashItemPayload{{
 				ID:           item.ID,
 				FolderID:     item.FolderID,
@@ -499,11 +515,12 @@ func (s *Services) PublishTrashItemRemoved(ctx context.Context, folder models.Fo
 	if s == nil || s.Realtime == nil {
 		return
 	}
-	_, editors := s.FolderAudience(ctx, folder)
-	s.Realtime.PublishToUsers(editors, realtime.Message{
+	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
+	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
+			FolderID:   folder.ID,
 			RemovedIDs: []int64{itemID},
 		},
 	})
@@ -514,11 +531,12 @@ func (s *Services) PublishSyncedTrashRemoved(ctx context.Context, folder models.
 	if s == nil || s.Realtime == nil {
 		return
 	}
-	_, editors := s.FolderAudience(ctx, folder)
-	s.Realtime.PublishToUsers(editors, realtime.Message{
+	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
+	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
+			FolderID: folder.ID,
 			RemovedSynced: []realtime.SyncedTrashKey{{
 				FolderID:     folder.ID,
 				OriginalPath: originalPath,
@@ -549,7 +567,7 @@ func (s *Services) PublishVersionsAndSyncedTrash(ctx context.Context, folder mod
 		return
 	}
 
-	_, editors := s.FolderAudience(ctx, folder)
+	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
 	if len(editors) == 0 {
 		return
 	}
@@ -567,10 +585,11 @@ func (s *Services) PublishVersionsAndSyncedTrash(ctx context.Context, folder mod
 		})
 	}
 	folderID := folder.ID
-	s.Realtime.PublishToUsers(editors, realtime.Message{
+	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
+			FolderID:       folder.ID,
 			SyncedFolderID: &folderID,
 			SyncedItems:    synced,
 		},
@@ -588,7 +607,7 @@ func (s *Services) PublishVersionsAndSyncedTrash(ctx context.Context, folder mod
 			SavedAt:      e.SavedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		})
 	}
-	s.Realtime.PublishToUsers(editors, realtime.Message{
+	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeHistoryChanged,
 		Origin: origin,
 		Payload: realtime.HistoryChangedPayload{
@@ -633,10 +652,10 @@ func (s *Services) PublishConflictsChanged(ctx context.Context, folder models.Fo
 		})
 	}
 
-	_, editors := s.FolderAudience(ctx, folder)
+	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
 	for _, uid := range editors {
 		total := s.countUserConflicts(ctx, uid)
-		s.Realtime.PublishToUsers([]int64{uid}, realtime.Message{
+		s.Realtime.PublishToUsersForFolder([]int64{uid}, folder.ID, audienceGen, realtime.Message{
 			Type:   realtime.TypeConflictsChanged,
 			Origin: origin,
 			Payload: realtime.ConflictsChangedPayload{
@@ -703,11 +722,12 @@ func (s *Services) PublishShareCreated(ctx context.Context, folder models.Folder
 	if share.ExpiresAt != nil {
 		exp = share.ExpiresAt.UTC().Format(time.RFC3339)
 	}
-	viewers, _ := s.FolderAudience(ctx, folder)
-	s.Realtime.PublishToUsers(viewers, realtime.Message{
+	viewers, _, audienceGen := s.FolderAudienceWithGen(ctx, folder)
+	s.Realtime.PublishToUsersForFolder(viewers, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeSharesChanged,
 		Origin: origin,
 		Payload: realtime.SharesChangedPayload{
+			FolderID: folder.ID,
 			Upserts: []realtime.ShareItemPayload{{
 				ID:            share.ID,
 				FolderID:      share.FolderID,
@@ -734,11 +754,12 @@ func (s *Services) PublishShareRemoved(ctx context.Context, folder models.Folder
 		return
 	}
 	s.Realtime.RevokeShare(shareID, realtime.ReasonShareDeleted)
-	viewers, _ := s.FolderAudience(ctx, folder)
-	s.Realtime.PublishToUsers(viewers, realtime.Message{
+	viewers, _, audienceGen := s.FolderAudienceWithGen(ctx, folder)
+	s.Realtime.PublishToUsersForFolder(viewers, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeSharesChanged,
 		Origin: origin,
 		Payload: realtime.SharesChangedPayload{
+			FolderID:   folder.ID,
 			RemovedIDs: []int64{shareID},
 		},
 	})
@@ -825,6 +846,9 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 		if !engineUp {
 			s.engineWatcher.cursor = 0
 			s.engineWatcher.anchored = false
+			if s.engineWatcher.everAnchored {
+				s.engineWatcher.needsRecoveryResync = true
+			}
 		}
 		s.Realtime.PublishToAllUsers(realtime.Message{
 			Type: realtime.TypeEngineStatus,
@@ -839,7 +863,8 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 	}
 
 	since := s.engineWatcher.cursor
-	if !s.engineWatcher.anchored {
+	isAnchor := !s.engineWatcher.anchored
+	if isAnchor {
 		since = -1
 	}
 	events, nextCursor, err := s.Engine.PollEvents(ctx, since, timeout)
@@ -848,6 +873,9 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 		// subscription-local event IDs cannot stall subsequent polls.
 		s.engineWatcher.cursor = 0
 		s.engineWatcher.anchored = false
+		if s.engineWatcher.everAnchored {
+			s.engineWatcher.needsRecoveryResync = true
+		}
 		return err
 	}
 
@@ -858,6 +886,11 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 	}
 	s.engineWatcher.cursor = nextCursor
 	s.engineWatcher.anchored = true
+	s.engineWatcher.everAnchored = true
+	if isAnchor && s.engineWatcher.needsRecoveryResync {
+		s.engineWatcher.needsRecoveryResync = false
+		s.Realtime.RequestResyncAll()
+	}
 	return nil
 }
 

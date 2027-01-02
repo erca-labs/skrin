@@ -10,6 +10,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/crypt"
 	"go.laravel.com/session"
 
 	"app/internal/engine"
@@ -23,6 +24,14 @@ type syncReconcileState struct {
 	mu            sync.Mutex
 	dirtyGen      atomic.Uint64
 	reconciledGen atomic.Uint64
+}
+
+// SessionReader holds the read-only session store and optional payload decrypter
+// matching middleware.StartSession's read path.
+type SessionReader struct {
+	Store     session.Store
+	Encrypter *crypt.Encrypter
+	Encrypt   bool
 }
 
 // Services holds application-wide dependencies shared across requests.
@@ -53,7 +62,7 @@ type Services struct {
 	sync          *syncReconcileState
 	engineWatcher *engineWatcherState
 	sessionMu     sync.RWMutex
-	sessionStore  session.Store
+	sessionReader SessionReader
 }
 
 func New(env *config.Env, _ *laravel.App) Services {
@@ -128,26 +137,25 @@ func From(ctx context.Context) *Services {
 	return laravel.ServicesOf[*Services](ctx)
 }
 
-// SetSessionStore records the active session store for read-only session checks on WebSockets.
-func (s *Services) SetSessionStore(store session.Store) {
-	if s == nil || store == nil {
+// SetSessionReader records the active session store and optional decrypter for
+// read-only session checks on WebSockets.
+func (s *Services) SetSessionReader(reader SessionReader) {
+	if s == nil || reader.Store == nil {
 		return
 	}
 	s.sessionMu.Lock()
-	if s.sessionStore == nil {
-		s.sessionStore = store
-	}
+	s.sessionReader = reader
 	s.sessionMu.Unlock()
 }
 
-// SessionStore returns the active session store, or nil if unavailable.
-func (s *Services) SessionStore() session.Store {
+// SessionReader returns the active read-only session reader configuration.
+func (s *Services) SessionReader() SessionReader {
 	if s == nil {
-		return nil
+		return SessionReader{}
 	}
 	s.sessionMu.RLock()
 	defer s.sessionMu.RUnlock()
-	return s.sessionStore
+	return s.sessionReader
 }
 
 // MarkSyncDirty records that a sync-engine mutation was skipped or failed and must be reconciled once Syncthing is up.

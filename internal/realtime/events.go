@@ -156,6 +156,7 @@ type TrashFolderPayload struct {
 
 // TrashChangedPayload carries Trash upserts/removals for items, synced-deleted files, and folders.
 type TrashChangedPayload struct {
+	FolderID         int64                    `json:"folder_id,omitempty"`
 	Upserts          []TrashItemPayload       `json:"upserts,omitempty"`
 	RemovedIDs       []int64                  `json:"removed_ids,omitempty"`
 	FolderUpserts    []TrashFolderPayload     `json:"folder_upserts,omitempty"`
@@ -241,6 +242,7 @@ type ShareItemPayload struct {
 
 // SharesChangedPayload carries authenticated share list upserts/removals.
 type SharesChangedPayload struct {
+	FolderID   int64              `json:"folder_id,omitempty"`
 	Upserts    []ShareItemPayload `json:"upserts,omitempty"`
 	RemovedIDs []int64            `json:"removed_ids,omitempty"`
 }

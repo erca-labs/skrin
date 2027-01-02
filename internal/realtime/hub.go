@@ -42,6 +42,12 @@ type UserSubscription struct {
 	Closed <-chan struct{}
 	// SessionID returns the subscriber's current session ID (updated across session regeneration).
 	SessionID func() string
+	// IsRebindGraceActive reports whether this socket's session ID was just rebound
+	// (e.g. during password change) and may not yet be persisted to the session store.
+	IsRebindGraceActive func() bool
+	// MarkSessionPersisted clears any active session-rebind grace window once the new
+	// session ID has been observed in the store.
+	MarkSessionPersisted func()
 	// Close unsubscribes and releases resources. Safe to call more than once.
 	Close func()
 }
@@ -67,15 +73,18 @@ type AgentSubscription struct {
 	Close func()
 }
 
+const sessionRebindGrace = 5 * time.Second
+
 type userSubscriber struct {
-	userID    int64
-	sessionMu sync.RWMutex
-	sessionID string
-	messages  chan Message
-	resync    chan struct{}
-	revoked   chan RevokedPayload
-	closed    chan struct{}
-	closeOnce sync.Once
+	userID           int64
+	sessionMu        sync.RWMutex
+	sessionID        string
+	rebindGraceUntil time.Time
+	messages         chan Message
+	resync           chan struct{}
+	revoked          chan RevokedPayload
+	closed           chan struct{}
+	closeOnce        sync.Once
 }
 
 func (s *userSubscriber) getSessionID() string {
@@ -87,6 +96,20 @@ func (s *userSubscriber) getSessionID() string {
 func (s *userSubscriber) setSessionID(id string) {
 	s.sessionMu.Lock()
 	s.sessionID = id
+	s.rebindGraceUntil = time.Now().Add(sessionRebindGrace)
+	s.sessionMu.Unlock()
+}
+
+func (s *userSubscriber) isRebindGraceActive() bool {
+	s.sessionMu.RLock()
+	until := s.rebindGraceUntil
+	s.sessionMu.RUnlock()
+	return !until.IsZero() && time.Now().Before(until)
+}
+
+func (s *userSubscriber) markSessionPersisted() {
+	s.sessionMu.Lock()
+	s.rebindGraceUntil = time.Time{}
 	s.sessionMu.Unlock()
 }
 
@@ -106,6 +129,20 @@ func (s *userSubscriber) shutdown() {
 	})
 }
 
+func (s *userSubscriber) signalResync() {
+	for {
+		select {
+		case <-s.messages:
+		default:
+			select {
+			case s.resync <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}
+}
+
 func (s *userSubscriber) enqueue(msg Message) {
 	if len(s.resync) > 0 {
 		return
@@ -115,17 +152,7 @@ func (s *userSubscriber) enqueue(msg Message) {
 	default:
 		// Drain older queued frames so stale pre-overflow frames cannot be applied
 		// after the client's resync catch-up refresh.
-		for {
-			select {
-			case <-s.messages:
-			default:
-				select {
-				case s.resync <- struct{}{}:
-				default:
-				}
-				return
-			}
-		}
+		s.signalResync()
 	}
 }
 
@@ -154,6 +181,20 @@ func (s *shareSubscriber) shutdown() {
 	})
 }
 
+func (s *shareSubscriber) signalResync() {
+	for {
+		select {
+		case <-s.messages:
+		default:
+			select {
+			case s.resync <- struct{}{}:
+			default:
+			}
+			return
+		}
+	}
+}
+
 func (s *shareSubscriber) enqueue(msg Message) {
 	if len(s.resync) > 0 {
 		return
@@ -161,17 +202,7 @@ func (s *shareSubscriber) enqueue(msg Message) {
 	select {
 	case s.messages <- msg:
 	default:
-		for {
-			select {
-			case <-s.messages:
-			default:
-				select {
-				case s.resync <- struct{}{}:
-				default:
-				}
-				return
-			}
-		}
+		s.signalResync()
 	}
 }
 
@@ -191,12 +222,20 @@ func (s *agentSubscriber) revoke() {
 }
 
 type historyEntry struct {
-	seq      uint64
-	allUsers bool
-	users    map[int64]struct{}
-	folderID int64 // non-zero for folder-scoped events that must be purged on access revocation
-	shareID  int64
-	msg      Message
+	seq       uint64
+	allUsers  bool
+	users     map[int64]struct{}
+	folderIDs map[int64]struct{} // non-empty for folder-scoped events that must be purged on access revocation
+	shareID   int64
+	msg       Message
+}
+
+func (e historyEntry) matchesFolder(folderID int64) bool {
+	if folderID == 0 || len(e.folderIDs) == 0 {
+		return false
+	}
+	_, ok := e.folderIDs[folderID]
+	return ok
 }
 
 // Hub is the shared in-process event bus backing browser WebSockets and skrin-agent SSE streams.
@@ -207,15 +246,18 @@ type Hub struct {
 	debounceWindow  time.Duration
 	maxCoalesceWait time.Duration
 
-	mu          sync.Mutex
-	closed      bool
-	seq         uint64
-	history     []historyEntry
-	users       map[int64]map[*userSubscriber]struct{}
-	shares      map[int64]map[*shareSubscriber]struct{}
-	agents      map[int64]map[*agentSubscriber]struct{}
-	pendingFold map[folderCoalesceKey]*pendingFolderDelta
-	pendingShr  map[shareCoalesceKey]*pendingShareDelta
+	mu              sync.Mutex
+	closed          bool
+	seq             uint64
+	revokeGen       uint64
+	folderRevokedAt map[int64]map[int64]uint64
+	userRevokedAt   map[int64]uint64
+	history         []historyEntry
+	users           map[int64]map[*userSubscriber]struct{}
+	shares          map[int64]map[*shareSubscriber]struct{}
+	agents          map[int64]map[*agentSubscriber]struct{}
+	pendingFold     map[folderCoalesceKey]*pendingFolderDelta
+	pendingShr      map[shareCoalesceKey]*pendingShareDelta
 }
 
 // NewHub creates a new realtime Hub.
@@ -246,6 +288,8 @@ func NewHub(opts Options) *Hub {
 		subscriberQueue: subQueue,
 		debounceWindow:  debounce,
 		maxCoalesceWait: maxWait,
+		folderRevokedAt: make(map[int64]map[int64]uint64),
+		userRevokedAt:   make(map[int64]uint64),
 		users:           make(map[int64]map[*userSubscriber]struct{}),
 		shares:          make(map[int64]map[*shareSubscriber]struct{}),
 		agents:          make(map[int64]map[*agentSubscriber]struct{}),
@@ -267,6 +311,50 @@ func (h *Hub) CurrentSeq() uint64 {
 	return h.seq
 }
 
+// Snapshot atomically returns the hub's current sequence cursor and server ID,
+// suitable for embedding in initial page renders before page-data queries run.
+func (h *Hub) Snapshot() (uint64, string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.seq, h.serverID
+}
+
+// AudienceGen returns the current revocation generation counter. Callers should
+// capture this before querying folder membership from the database and pass it
+// to folder-scoped publish methods so a concurrent revocation cannot be undone
+// by a stale membership snapshot.
+func (h *Hub) AudienceGen() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.revokeGen
+}
+
+// RequestResyncAll invalidates replay history and signals all connected user and share
+// WebSockets to perform a catch-up refresh (for example, after recovering from a
+// sync-engine event-stream outage).
+func (h *Hub) RequestResyncAll() {
+	h.mu.Lock()
+	if h.closed {
+		h.mu.Unlock()
+		return
+	}
+	h.seq++
+	h.history = h.history[:0]
+	for _, subs := range h.users {
+		for sub := range subs {
+			sub.signalResync()
+		}
+	}
+	for _, subs := range h.shares {
+		for sub := range subs {
+			sub.signalResync()
+		}
+	}
+	h.mu.Unlock()
+}
+
 // SubscribeUser registers a browser WebSocket subscription for userID and sessionID.
 // If since or clientServerID indicates a reconnect, it computes missed replay events
 // or sets HelloInfo.Resync=true atomically under the hub lock.
@@ -286,12 +374,14 @@ func (h *Hub) SubscribeUser(userID int64, sessionID string, since uint64, client
 		h.mu.Unlock()
 		sub.shutdown()
 		return &UserSubscription{
-			Messages:  sub.messages,
-			Resync:    sub.resync,
-			Revoked:   sub.revoked,
-			Closed:    sub.closed,
-			SessionID: sub.getSessionID,
-			Close:     func() {},
+			Messages:             sub.messages,
+			Resync:               sub.resync,
+			Revoked:              sub.revoked,
+			Closed:               sub.closed,
+			SessionID:            sub.getSessionID,
+			IsRebindGraceActive:  sub.isRebindGraceActive,
+			MarkSessionPersisted: sub.markSessionPersisted,
+			Close:                func() {},
 		}, HelloInfo{Seq: seq, ServerID: h.serverID}, nil
 	}
 
@@ -316,11 +406,13 @@ func (h *Hub) SubscribeUser(userID int64, sessionID string, since uint64, client
 
 	var unsubOnce sync.Once
 	return &UserSubscription{
-		Messages:  sub.messages,
-		Resync:    sub.resync,
-		Revoked:   sub.revoked,
-		Closed:    sub.closed,
-		SessionID: sub.getSessionID,
+		Messages:             sub.messages,
+		Resync:               sub.resync,
+		Revoked:              sub.revoked,
+		Closed:               sub.closed,
+		SessionID:            sub.getSessionID,
+		IsRebindGraceActive:  sub.isRebindGraceActive,
+		MarkSessionPersisted: sub.markSessionPersisted,
 		Close: func() {
 			unsubOnce.Do(func() {
 				h.mu.Lock()
@@ -442,12 +534,50 @@ func (h *Hub) replayLocked(since uint64, clientServerID string, match func(histo
 func (h *Hub) PublishToUsers(userIDs []int64, msg Message) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.publishToUsersLocked(userIDs, msg, folderIDOfMessage(msg))
+	return h.publishToUsersLocked(userIDs, msg, 0, 0, false)
 }
 
-func (h *Hub) publishToUsersLocked(userIDs []int64, msg Message, folderID int64) uint64 {
+// PublishToUsersForFolder broadcasts a folder-scoped msg to userIDs, dropping any user
+// whose account or access to folderID was revoked after audienceGen was captured.
+func (h *Hub) PublishToUsersForFolder(userIDs []int64, folderID int64, audienceGen uint64, msg Message) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.publishToUsersLocked(userIDs, msg, folderID, audienceGen, true)
+}
+
+func (h *Hub) filterActiveUsersLocked(userIDs []int64, folderID int64, audienceGen uint64) []int64 {
+	if len(userIDs) == 0 {
+		return nil
+	}
+	folderRev := h.folderRevokedAt[folderID]
+	out := make([]int64, 0, len(userIDs))
+	for _, uid := range userIDs {
+		if uid <= 0 {
+			continue
+		}
+		if revGen := h.userRevokedAt[uid]; revGen > audienceGen {
+			continue
+		}
+		if folderID != 0 && folderRev != nil {
+			if revGen := folderRev[uid]; revGen > audienceGen {
+				continue
+			}
+		}
+		out = append(out, uid)
+	}
+	return out
+}
+
+func (h *Hub) publishToUsersLocked(userIDs []int64, msg Message, explicitFolderID int64, audienceGen uint64, checkGen bool) uint64 {
 	if h.closed || len(userIDs) == 0 {
 		return 0
+	}
+
+	if checkGen {
+		userIDs = h.filterActiveUsersLocked(userIDs, explicitFolderID, audienceGen)
+		if len(userIDs) == 0 {
+			return 0
+		}
 	}
 
 	userSet := make(map[int64]struct{}, len(userIDs))
@@ -463,10 +593,10 @@ func (h *Hub) publishToUsersLocked(userIDs []int64, msg Message, folderID int64)
 	h.seq++
 	msg.Seq = h.seq
 	h.appendHistoryLocked(historyEntry{
-		seq:      h.seq,
-		users:    userSet,
-		folderID: folderID,
-		msg:      msg,
+		seq:       h.seq,
+		users:     userSet,
+		folderIDs: folderIDsOfMessage(msg, explicitFolderID),
+		msg:       msg,
 	})
 
 	for uid := range userSet {
@@ -558,6 +688,8 @@ func (h *Hub) RebindSession(userID int64, oldSessionID, newSessionID string) {
 // RevokeUser sends a revoked event and closes all browser WebSockets and skrin-agent streams for userID.
 func (h *Hub) RevokeUser(userID int64, reason string) {
 	h.mu.Lock()
+	h.revokeGen++
+	h.userRevokedAt[userID] = h.revokeGen
 	wsSubs := h.users[userID]
 	delete(h.users, userID)
 	agentSubs := h.agents[userID]
@@ -637,7 +769,14 @@ func (h *Hub) RevokeFolderAccess(folderID int64, userIDs []int64, reason string)
 	var revoked []*userSubscriber
 
 	h.mu.Lock()
+	h.revokeGen++
+	revMap := h.folderRevokedAt[folderID]
+	if revMap == nil {
+		revMap = make(map[int64]uint64, len(cleanUsers))
+		h.folderRevokedAt[folderID] = revMap
+	}
 	for _, uid := range cleanUsers {
+		revMap[uid] = h.revokeGen
 		if subs := h.users[uid]; subs != nil {
 			for sub := range subs {
 				revoked = append(revoked, sub)
@@ -700,7 +839,7 @@ func (h *Hub) purgeUserFromPendingAndHistoryLocked(userID, folderID int64) {
 		if entry.shareID != 0 {
 			continue
 		}
-		if folderID != 0 && entry.folderID != folderID {
+		if folderID != 0 && !entry.matchesFolder(folderID) {
 			continue
 		}
 		delete(entry.users, userID)
@@ -933,24 +1072,92 @@ func (h *Hub) Close() {
 	}
 }
 
-func folderIDOfMessage(msg Message) int64 {
+func folderIDsOfMessage(msg Message, explicitFolderID int64) map[int64]struct{} {
+	var ids map[int64]struct{}
+	add := func(id int64) {
+		if id <= 0 {
+			return
+		}
+		if ids == nil {
+			ids = make(map[int64]struct{}, 2)
+		}
+		ids[id] = struct{}{}
+	}
+	add(explicitFolderID)
+
 	switch p := msg.Payload.(type) {
 	case FolderEntriesPayload:
-		return p.FolderID
+		add(p.FolderID)
 	case *FolderEntriesPayload:
 		if p != nil {
-			return p.FolderID
+			add(p.FolderID)
 		}
 	case HistoryChangedPayload:
-		return p.FolderID
+		add(p.FolderID)
+	case *HistoryChangedPayload:
+		if p != nil {
+			add(p.FolderID)
+		}
 	case ConflictsChangedPayload:
-		return p.FolderID
+		add(p.FolderID)
+	case *ConflictsChangedPayload:
+		if p != nil {
+			add(p.FolderID)
+		}
 	case FoldersChangedPayload:
 		if p.Action == "upsert" {
-			return p.FolderID
+			add(p.FolderID)
+		}
+	case *FoldersChangedPayload:
+		if p != nil && p.Action == "upsert" {
+			add(p.FolderID)
+		}
+	case TrashChangedPayload:
+		addTrashPayloadFolders(p, add)
+	case *TrashChangedPayload:
+		if p != nil {
+			addTrashPayloadFolders(*p, add)
+		}
+	case SharesChangedPayload:
+		addSharesPayloadFolders(p, add)
+	case *SharesChangedPayload:
+		if p != nil {
+			addSharesPayloadFolders(*p, add)
 		}
 	}
-	return 0
+	return ids
+}
+
+func addTrashPayloadFolders(p TrashChangedPayload, add func(int64)) {
+	add(p.FolderID)
+	for _, item := range p.Upserts {
+		add(item.FolderID)
+	}
+	for _, f := range p.FolderUpserts {
+		add(f.ID)
+	}
+	for _, fid := range p.RemovedFolderIDs {
+		add(fid)
+	}
+	if p.SyncedFolderID != nil {
+		add(*p.SyncedFolderID)
+	}
+	for _, item := range p.SyncedItems {
+		add(item.FolderID)
+	}
+	for _, item := range p.RemovedSynced {
+		add(item.FolderID)
+	}
+	for fid := range p.FolderSizes {
+		add(fid)
+	}
+}
+
+func addSharesPayloadFolders(p SharesChangedPayload, add func(int64)) {
+	add(p.FolderID)
+	for _, item := range p.Upserts {
+		add(item.FolderID)
+	}
 }
 
 func dedupeUserIDs(ids []int64) []int64 {

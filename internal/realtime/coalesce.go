@@ -3,6 +3,7 @@ package realtime
 import (
 	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	"app/internal/storage"
@@ -37,6 +38,16 @@ type pendingShareDelta struct {
 // Any pending batch for the same folder from a different origin is flushed first so mutation
 // order across origins is strictly preserved.
 func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload FolderEntriesPayload) {
+	h.publishFolderEntries(userIDs, 0, false, origin, payload)
+}
+
+// PublishFolderEntriesWithGen coalesces rapid entry deltas per (folderID, origin) and drops
+// any user whose account or access to payload.FolderID was revoked after audienceGen was captured.
+func (h *Hub) PublishFolderEntriesWithGen(userIDs []int64, audienceGen uint64, origin string, payload FolderEntriesPayload) {
+	h.publishFolderEntries(userIDs, audienceGen, true, origin, payload)
+}
+
+func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen bool, origin string, payload FolderEntriesPayload) {
 	cleanUsers := dedupeUserIDs(userIDs)
 	if len(cleanUsers) == 0 {
 		return
@@ -50,11 +61,30 @@ func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload Folde
 		return
 	}
 
+	if checkGen {
+		cleanUsers = h.filterActiveUsersLocked(cleanUsers, payload.FolderID, audienceGen)
+		if len(cleanUsers) == 0 {
+			return
+		}
+	}
+
 	// Preserve strict chronological ordering across different origins for the same folder.
 	h.flushOtherFolderOriginsLocked(payload.FolderID, origin)
 
 	now := time.Now()
 	pending, exists := h.pendingFold[key]
+	if exists && hasOverlappingNonExactRename(pending.payload.Renames, payload.Renames) {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
+		delete(h.pendingFold, key)
+		h.publishToUsersLocked(pending.userIDs, Message{
+			Type:    TypeFolderEntries,
+			Origin:  origin,
+			Payload: pending.payload,
+		}, payload.FolderID, 0, false)
+		exists = false
+	}
 	if !exists {
 		pending = &pendingFolderDelta{
 			userIDs: cleanUsers,
@@ -78,7 +108,7 @@ func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload Folde
 			Type:    TypeFolderEntries,
 			Origin:  origin,
 			Payload: pending.payload,
-		}, payload.FolderID)
+		}, payload.FolderID, 0, false)
 		return
 	}
 	if remaining := h.maxCoalesceWait - elapsed; remaining < delay {
@@ -118,7 +148,7 @@ func (h *Hub) flushOtherFolderOriginsLocked(folderID int64, keepOrigin string) {
 			Type:    TypeFolderEntries,
 			Origin:  it.key.origin,
 			Payload: it.pending.payload,
-		}, folderID)
+		}, folderID, 0, false)
 	}
 }
 
@@ -137,7 +167,7 @@ func (h *Hub) flushFolderDelta(key folderCoalesceKey, token uint64) {
 		Type:    TypeFolderEntries,
 		Origin:  key.origin,
 		Payload: pending.payload,
-	}, key.folderID)
+	}, key.folderID, 0, false)
 }
 
 // PublishShareEntries coalesces rapid public-share entry deltas per (shareID, origin) before broadcasting.
@@ -158,6 +188,18 @@ func (h *Hub) PublishShareEntries(shareID int64, origin string, payload ShareEnt
 
 	now := time.Now()
 	pending, exists := h.pendingShr[key]
+	if exists && hasOverlappingNonExactRename(pending.payload.Renames, payload.Renames) {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
+		delete(h.pendingShr, key)
+		h.publishToShareLocked(shareID, Message{
+			Type:    TypeShareEntries,
+			Origin:  origin,
+			Payload: pending.payload,
+		})
+		exists = false
+	}
 	if !exists {
 		pending = &pendingShareDelta{
 			payload: cloneShareEntriesPayload(payload),
@@ -364,6 +406,35 @@ func mergeEntriesAndRemovals(baseUpserts []storage.Entry, baseRemoved []string, 
 	slices.Sort(removed)
 
 	return upserts, removed
+}
+
+func isAncestorOrDescendantPath(a, b string) bool {
+	if a == "" || b == "" || a == b {
+		return false
+	}
+	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
+}
+
+// hasOverlappingNonExactRename reports whether merging next renames onto base renames
+// would combine nested/ancestor path renames (e.g. A->B followed by B/x->D/x) that
+// cannot be collapsed by exact-match chaining alone and must be delivered sequentially.
+func hasOverlappingNonExactRename(base, next []RenameDelta) bool {
+	if len(base) == 0 || len(next) == 0 {
+		return false
+	}
+	for _, b := range base {
+		for _, n := range next {
+			if b.To == n.From {
+				continue
+			}
+			if isAncestorOrDescendantPath(b.To, n.From) ||
+				isAncestorOrDescendantPath(b.From, n.From) ||
+				isAncestorOrDescendantPath(b.To, n.To) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func mergeRenames(base, next []RenameDelta, nextRemoved []string) []RenameDelta {

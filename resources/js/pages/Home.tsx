@@ -1,6 +1,6 @@
 import { Form, Link, router } from '@inertiajs/react';
 import { FolderPlusIcon, LockIcon, PlusIcon, Trash2Icon, UsersIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { EmptyState } from '@/components/EmptyState';
 import { EntryIcon } from '@/components/EntryIcon';
@@ -88,12 +88,91 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
     const [liveConflicts, setLiveConflicts] = useState(stats?.conflicts_count ?? 0);
     const [createOpen, setCreateOpen] = useState(false);
     const [trashFolder, setTrashFolder] = useState<FolderCard | null>(null);
+    const statsReloadingRef = useRef(false);
+    const appliedStatsRef = useRef<Props['stats'] | undefined>(undefined);
+    const pendingSizesRef = useRef<Map<string, number>>(new Map());
+    const pendingRemovedRef = useRef<Set<string>>(new Set());
+    const pendingConflictsRef = useRef<number | null>(null);
+
+    const clearPendingStats = useCallback(() => {
+        pendingSizesRef.current.clear();
+        pendingRemovedRef.current.clear();
+        pendingConflictsRef.current = null;
+    }, []);
+
+    const reconcileStats = useCallback(
+        (base: Props['stats']) => {
+            let nextStats = base;
+            const nextConflicts = pendingConflictsRef.current ?? base?.conflicts_count ?? 0;
+
+            if (nextStats) {
+                const nextSizes = { ...nextStats.sizes };
+                let touched = false;
+                for (const id of pendingRemovedRef.current) {
+                    if (id in nextSizes) {
+                        delete nextSizes[id];
+                        touched = true;
+                    }
+                }
+                for (const [id, bytes] of pendingSizesRef.current) {
+                    if (!pendingRemovedRef.current.has(id)) {
+                        nextSizes[id] = bytes;
+                        touched = true;
+                    }
+                }
+                if (touched || pendingConflictsRef.current !== null) {
+                    const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                    nextStats = {
+                        ...nextStats,
+                        sizes: nextSizes,
+                        conflicts_count: nextConflicts,
+                        storage: { ...nextStats.storage, total_bytes: total },
+                    };
+                }
+            }
+
+            statsReloadingRef.current = false;
+            clearPendingStats();
+            appliedStatsRef.current = base;
+            setLiveStats(nextStats);
+            setLiveConflicts(nextConflicts);
+        },
+        [clearPendingStats],
+    );
+
+    const reloadStats = useCallback(() => {
+        statsReloadingRef.current = true;
+        clearPendingStats();
+        appliedStatsRef.current = undefined;
+        router.reload({
+            only: ['stats'],
+            onSuccess: (page) => {
+                if (statsReloadingRef.current) {
+                    const nextProps = page.props as Partial<Props>;
+                    reconcileStats(nextProps.stats);
+                }
+            },
+            onFinish: () => {
+                statsReloadingRef.current = false;
+                clearPendingStats();
+            },
+        });
+    }, [clearPendingStats, reconcileStats]);
 
     useEffect(() => setLiveFolders(folders), [folders]);
     useEffect(() => {
+        if (stats === appliedStatsRef.current) {
+            return;
+        }
+        if (statsReloadingRef.current) {
+            reconcileStats(stats);
+            return;
+        }
+        clearPendingStats();
+        appliedStatsRef.current = stats;
         setLiveStats(stats);
         setLiveConflicts(stats?.conflicts_count ?? 0);
-    }, [stats]);
+    }, [stats, clearPendingStats, reconcileStats]);
     useEffect(() => setLiveEngine(engineRunning), [engineRunning]);
 
     useRealtimeMessage((msg) => {
@@ -102,6 +181,9 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                 setLiveEngine(msg.payload.engine_running);
             }
             if (typeof msg.payload.conflicts_count === 'number') {
+                if (statsReloadingRef.current) {
+                    pendingConflictsRef.current = msg.payload.conflicts_count;
+                }
                 setLiveConflicts(msg.payload.conflicts_count);
             }
             return;
@@ -109,6 +191,9 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
 
         if (msg.type === 'conflicts.changed') {
             if (typeof msg.payload.total_conflicts === 'number') {
+                if (statsReloadingRef.current) {
+                    pendingConflictsRef.current = msg.payload.total_conflicts;
+                }
                 setLiveConflicts(msg.payload.total_conflicts);
             }
             return;
@@ -126,16 +211,21 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                     return sortFolderCards(next);
                 });
                 if (!existed) {
-                    router.reload({ only: ['stats'] });
+                    reloadStats();
                 }
             } else if (action === 'remove') {
+                const idKey = String(folder_id);
+                if (statsReloadingRef.current) {
+                    pendingRemovedRef.current.add(idKey);
+                    pendingSizesRef.current.delete(idKey);
+                }
                 setLiveFolders((prev) => prev.filter((item) => item.id !== folder_id));
                 setLiveStats((prev) => {
                     if (!prev) {
                         return prev;
                     }
                     const nextSizes = { ...prev.sizes };
-                    delete nextSizes[String(folder_id)];
+                    delete nextSizes[idKey];
                     const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
                     return {
                         ...prev,
@@ -143,7 +233,7 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                         storage: { ...prev.storage, total_bytes: total },
                     };
                 });
-                router.reload({ only: ['stats'] });
+                reloadStats();
             }
             return;
         }
@@ -151,6 +241,10 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
         if (msg.type === 'folder.entries' && typeof msg.payload.folder_bytes === 'number') {
             const folderId = String(msg.payload.folder_id);
             const nextBytes = msg.payload.folder_bytes;
+            if (statsReloadingRef.current) {
+                pendingRemovedRef.current.delete(folderId);
+                pendingSizesRef.current.set(folderId, nextBytes);
+            }
             setLiveStats((prev) => {
                 if (!prev) {
                     return prev;
@@ -169,13 +263,18 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
     useRealtimeRevoked((payload) => {
         if (payload.scope === 'folder' && payload.folder_id !== undefined) {
             const removedId = payload.folder_id;
+            const idKey = String(removedId);
+            if (statsReloadingRef.current) {
+                pendingRemovedRef.current.add(idKey);
+                pendingSizesRef.current.delete(idKey);
+            }
             setLiveFolders((prev) => prev.filter((item) => item.id !== removedId));
             setLiveStats((prev) => {
                 if (!prev) {
                     return prev;
                 }
                 const nextSizes = { ...prev.sizes };
-                delete nextSizes[String(removedId)];
+                delete nextSizes[idKey];
                 const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
                 return {
                     ...prev,
@@ -183,7 +282,7 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                     storage: { ...prev.storage, total_bytes: total },
                 };
             });
-            router.reload({ only: ['stats'] });
+            reloadStats();
         }
     });
 

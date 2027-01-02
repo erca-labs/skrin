@@ -1,5 +1,5 @@
 import { router, usePage } from '@inertiajs/react';
-import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 
 import { RealtimeToastViewport } from '@/components/RealtimeToast';
 import { Shell, type ShellProps, type SidebarFolder } from '@/components/Shell';
@@ -8,6 +8,7 @@ import {
     appRealtime,
     type FoldersChangedPayload,
     isOwnOrigin,
+    type RealtimeCursor,
     useRealtimeMessage,
     useRealtimeResync,
     useRealtimeRevoked,
@@ -57,6 +58,7 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
         user?: UserSummary;
         sidebarFolders?: SidebarFolder[];
         updateAvailable?: boolean;
+        realtime?: RealtimeCursor;
     }>();
     const contentRef = useRef<HTMLDivElement>(null);
     const pending = usePendingVisit();
@@ -65,26 +67,63 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
     const [liveFolders, setLiveFolders] = useState<SidebarFolder[] | undefined>(props.sidebarFolders);
     const resyncingRef = useRef(false);
     const pendingDeltasRef = useRef<FoldersChangedPayload[]>([]);
+    const appliedSidebarPropsRef = useRef<SidebarFolder[] | undefined>(undefined);
 
-    useEffect(() => {
-        let next = props.sidebarFolders;
+    const reconcileSidebar = useCallback((base: SidebarFolder[] | undefined) => {
+        let next = base;
         if (pendingDeltasRef.current.length > 0) {
             for (const delta of pendingDeltasRef.current) {
                 next = applySidebarDelta(next, delta).next;
             }
             pendingDeltasRef.current = [];
         }
+        resyncingRef.current = false;
+        appliedSidebarPropsRef.current = base;
         setLiveFolders(next);
-    }, [props.sidebarFolders]);
+    }, []);
+
+    const runCatchUpReload = useCallback(() => {
+        router.flushAll();
+        resyncingRef.current = true;
+        pendingDeltasRef.current = [];
+        appliedSidebarPropsRef.current = undefined;
+        router.reload({
+            onSuccess: (page) => {
+                if (resyncingRef.current) {
+                    const nextProps = page.props as { sidebarFolders?: SidebarFolder[] };
+                    reconcileSidebar(nextProps.sidebarFolders);
+                }
+            },
+            onFinish: () => {
+                resyncingRef.current = false;
+                pendingDeltasRef.current = [];
+            },
+        });
+    }, [reconcileSidebar]);
+
+    useEffect(() => {
+        if (props.sidebarFolders === appliedSidebarPropsRef.current) {
+            return;
+        }
+        if (resyncingRef.current) {
+            reconcileSidebar(props.sidebarFolders);
+            return;
+        }
+        pendingDeltasRef.current = [];
+        appliedSidebarPropsRef.current = props.sidebarFolders;
+        setLiveFolders(props.sidebarFolders);
+    }, [props.sidebarFolders, reconcileSidebar]);
 
     useEffect(() => {
         if (!signedIn) {
             appRealtime.stop();
+            appRealtime.resetCursor();
             return;
         }
+        appRealtime.seedCursor(props.realtime);
         appRealtime.start();
         return () => appRealtime.stop();
-    }, [signedIn]);
+    }, [signedIn, props.realtime]);
 
     useRealtimeMessage((msg) => {
         router.flushAll();
@@ -100,6 +139,14 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
                 }
                 return next;
             });
+            if (msg.payload.action === 'remove') {
+                if (activeFolder === msg.payload.folder_id) {
+                    pushToast({ message: 'You no longer have access to this folder.' });
+                    router.visit('/', { replace: true });
+                } else {
+                    runCatchUpReload();
+                }
+            }
             return;
         }
 
@@ -121,16 +168,7 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
         }
     });
 
-    useRealtimeResync(() => {
-        router.flushAll();
-        resyncingRef.current = true;
-        pendingDeltasRef.current = [];
-        router.reload({
-            onFinish: () => {
-                resyncingRef.current = false;
-            },
-        });
-    });
+    useRealtimeResync(runCatchUpReload);
 
     useRealtimeRevoked((payload) => {
         router.flushAll();
@@ -155,6 +193,8 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
                             : 'You no longer have access to this folder.',
                 });
                 router.visit('/', { replace: true });
+            } else {
+                runCatchUpReload();
             }
         }
     });

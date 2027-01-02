@@ -669,3 +669,95 @@ func TestEngineEventsStreamPushesMacChangesToBrowserWS(t *testing.T) {
 		t.Fatalf("pollCount = %d, want >= 2", pollCount)
 	}
 }
+
+func TestWebSocketEncryptedSessionValidates(t *testing.T) {
+	live := newFastRealtimeApp(t, map[string]string{
+		"SESSION_ENCRYPT": "true",
+	})
+
+	ownerCookies := setupOwnerLive(t, live, "Pat", "pat@family.local", "correct horse battery")
+
+	conn, _, err := dialWS(t, live.srv, "/ws", ownerCookies, live.srv.URL)
+	if err != nil {
+		t.Fatalf("ws dial with SESSION_ENCRYPT=true failed: %v", err)
+	}
+	ws := newWSClient(conn)
+	defer ws.close()
+
+	hello := ws.next(t, 2*time.Second)
+	if hello["type"] != realtime.TypeHello {
+		t.Fatalf("first frame = %+v, want hello (must not revoke encrypted session)", hello)
+	}
+
+	// Heartbeat / periodic check must keep the encrypted session alive.
+	ws.assertQuiet(t, 120*time.Millisecond)
+}
+
+func TestEngineWatcherRecoveryResyncsSubscribers(t *testing.T) {
+	var mode int32 // 0=anchor(id=10), 1=fail(503), 2=recover(id=12)
+	fakeST := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/rest/system/ping":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte(`{"ping":"pong"}`))
+		case "/rest/events":
+			switch mode {
+			case 0:
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{"id": 10, "type": "StateChanged", "data": map[string]any{"folder": "skrin-1", "to": "idle"}},
+				})
+			case 1:
+				http.Error(w, "unavailable", http.StatusServiceUnavailable)
+			case 2:
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode([]map[string]any{
+					{"id": 12, "type": "StateChanged", "data": map[string]any{"folder": "skrin-1", "to": "idle"}},
+				})
+			}
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer fakeST.Close()
+
+	live := newFastRealtimeApp(t, map[string]string{
+		"SKRIN_SYNCTHING_URL":     fakeST.URL,
+		"SKRIN_SYNCTHING_API_KEY": "test-key",
+	})
+	live.svc.Engine = engine.NewSyncthing(engine.SyncthingConfig{BaseURL: fakeST.URL, APIKey: "test-key"})
+
+	ownerCookies := setupOwnerLive(t, live, "Pat", "pat@family.local", "correct horse battery")
+	patRaw, _, err := dialWS(t, live.srv, "/ws", ownerCookies, live.srv.URL)
+	if err != nil {
+		t.Fatalf("pat ws dial: %v", err)
+	}
+	patWS := newWSClient(patRaw)
+	defer patWS.close()
+	_ = patWS.next(t, 2*time.Second)
+
+	appCtx := live.app.Context(t.Context())
+
+	// 1. Initial startup anchor must NOT send resync.
+	if err := live.svc.PollEngineEventsOnce(appCtx, time.Second); err != nil {
+		t.Fatalf("initial anchor: %v", err)
+	}
+	_ = patWS.nextOfType(t, realtime.TypeEngineStatus, 2*time.Second)
+	patWS.assertQuiet(t, 80*time.Millisecond)
+
+	// 2. Poll failure resets anchor and arms recovery resync.
+	mode = 1
+	if err := live.svc.PollEngineEventsOnce(appCtx, time.Second); err == nil {
+		t.Fatal("expected poll error on 503")
+	}
+
+	// 3. Recovery anchor succeeds and sends resync to connected browsers.
+	mode = 2
+	if err := live.svc.PollEngineEventsOnce(appCtx, time.Second); err != nil {
+		t.Fatalf("recovery anchor: %v", err)
+	}
+	resyncMsg := patWS.nextOfType(t, realtime.TypeResync, 2*time.Second)
+	if resyncMsg["type"] != realtime.TypeResync {
+		t.Fatalf("expected resync after recovery anchor, got %+v", resyncMsg)
+	}
+}

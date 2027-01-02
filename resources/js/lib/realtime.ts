@@ -241,6 +241,11 @@ export function attachClientIdToInertia(): () => void {
     });
 }
 
+export interface RealtimeCursor {
+    seq: number;
+    server_id: string;
+}
+
 export interface RealtimeClientOptions {
     path: string;
     initialBackoffMs?: number;
@@ -302,6 +307,22 @@ export class RealtimeClient {
         this.heartbeatMs = options.heartbeatMs ?? DEFAULT_HEARTBEAT_MS;
         this.pongTimeoutMs = options.pongTimeoutMs ?? DEFAULT_PONG_TIMEOUT_MS;
         this.wsFactory = options.webSocketFactory ?? ((url) => new WebSocket(url));
+    }
+
+    /** Seeds the initial server cursor captured before page-data queries so the first
+     * WebSocket connection replays any changes that occurred before subscribing. */
+    seedCursor(cursor?: RealtimeCursor): void {
+        if (!cursor || !cursor.server_id || this.lastServerId !== null) {
+            return;
+        }
+        this.lastSeq = typeof cursor.seq === 'number' && cursor.seq >= 0 ? cursor.seq : 0;
+        this.lastServerId = cursor.server_id;
+    }
+
+    /** Clears the remembered server cursor (e.g. on sign-out). */
+    resetCursor(): void {
+        this.lastSeq = 0;
+        this.lastServerId = null;
     }
 
     start(): void {
@@ -644,6 +665,7 @@ export function getShareRealtimeClientForTesting(slug: string): RealtimeClient |
 export function useShareRealtime(
     slug: string,
     handlers: {
+        cursor?: RealtimeCursor;
         onMessage?: MessageListener;
         onResync?: ResyncListener;
         onRevoked?: RevokedListener;
@@ -657,6 +679,7 @@ export function useShareRealtime(
             return;
         }
         const client = new RealtimeClient({ path: `/s/${encodeURIComponent(slug)}/ws` });
+        client.seedCursor(ref.current.cursor);
         activeShareClients.set(slug, client);
         const offMessage = client.onMessage((msg) => ref.current.onMessage?.(msg));
         const offResync = client.onResync((reason) => ref.current.onResync?.(reason));

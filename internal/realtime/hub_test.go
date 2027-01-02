@@ -316,3 +316,189 @@ func recvRevoked(t *testing.T, ch <-chan RevokedPayload) RevokedPayload {
 		return RevokedPayload{}
 	}
 }
+
+func TestHubRevokeFolderPurgesTrashAndSharesFromReplay(t *testing.T) {
+	hub := NewHub(Options{HistorySize: 32})
+	defer hub.Close()
+
+	// Publish folder-scoped trash and shares events for users 1 and 2 on folder 10,
+	// plus an unrelated event on folder 20.
+	hub.PublishToUsers([]int64{1, 2}, Message{
+		Type: TypeTrashChanged,
+		Payload: TrashChangedPayload{
+			FolderID: 10,
+			Upserts: []TrashItemPayload{{
+				ID: 1, FolderID: 10, Name: "secret.txt", OriginalPath: "secret.txt",
+			}},
+		},
+	})
+	hub.PublishToUsers([]int64{1, 2}, Message{
+		Type: TypeSharesChanged,
+		Payload: SharesChangedPayload{
+			FolderID: 10,
+			Upserts: []ShareItemPayload{{
+				ID: 7, FolderID: 10, Name: "secret.txt", URL: "/s/secret-slug",
+			}},
+		},
+	})
+	hub.PublishToUsers([]int64{1, 2}, Message{
+		Type: TypeSharesChanged,
+		Payload: SharesChangedPayload{
+			FolderID: 20,
+			Upserts: []ShareItemPayload{{
+				ID: 8, FolderID: 20, Name: "public.txt", URL: "/s/other-slug",
+			}},
+		},
+	})
+
+	// Revoke user 2 from folder 10.
+	hub.RevokeFolderAccess(10, []int64{2}, ReasonFolderUnshared)
+
+	// User 2 reconnects from seq 0 with server ID: must NOT receive folder 10 trash/share events,
+	// MUST still receive folder 20 share event and folder 10 removal event.
+	sub2, info2, replay2 := hub.SubscribeUser(2, "s2", 0, hub.ServerID())
+	defer sub2.Close()
+	if info2.Resync {
+		t.Fatalf("unexpected resync: %+v", info2)
+	}
+	for _, m := range replay2 {
+		switch p := m.Payload.(type) {
+		case TrashChangedPayload:
+			if p.FolderID == 10 {
+				t.Fatalf("leaked folder 10 trash event after revocation: %+v", m)
+			}
+		case SharesChangedPayload:
+			if p.FolderID == 10 {
+				t.Fatalf("leaked folder 10 share event after revocation: %+v", m)
+			}
+		}
+	}
+	if len(replay2) != 2 {
+		t.Fatalf("expected 2 replay frames (folder 20 share + folder 10 remove), got %d: %+v", len(replay2), replay2)
+	}
+}
+
+func TestHubStaleAudienceGenRejectedAfterRevokeAndRegrantWorks(t *testing.T) {
+	hub := NewHub(Options{
+		DebounceWindow:  10 * time.Millisecond,
+		MaxCoalesceWait: 20 * time.Millisecond,
+	})
+	defer hub.Close()
+
+	// Capture audience generation before revocation.
+	staleGen := hub.AudienceGen()
+
+	// Revoke user 2 from folder 10.
+	hub.RevokeFolderAccess(10, []int64{2}, ReasonFolderUnshared)
+
+	// Subscribe user 1 and user 2 (e.g. user 2 reconnected with an active account).
+	sub1, _, _ := hub.SubscribeUser(1, "s1", 0, "")
+	defer sub1.Close()
+	sub2, _, _ := hub.SubscribeUser(2, "s2", 0, "")
+	defer sub2.Close()
+
+	// Stale publish using staleGen must deliver to user 1 only, NOT user 2.
+	hub.PublishFolderEntriesWithGen([]int64{1, 2}, staleGen, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Removed:  []string{"private.txt"},
+	})
+
+	msg1 := recvMsgTimeout(t, sub1.Messages, time.Second)
+	if msg1.Type != TypeFolderEntries {
+		t.Fatalf("user 1 got %s, want folder.entries", msg1.Type)
+	}
+	select {
+	case leaked := <-sub2.Messages:
+		t.Fatalf("user 2 received stale-audience folder update after revocation: %+v", leaked)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// Simulate re-grant: a fresh AudienceGen captured AFTER revocation delivers to user 2 again.
+	freshGen := hub.AudienceGen()
+	hub.PublishFolderEntriesWithGen([]int64{1, 2}, freshGen, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Removed:  []string{"regranted.txt"},
+	})
+
+	_ = recvMsgTimeout(t, sub1.Messages, time.Second)
+	msg2 := recvMsgTimeout(t, sub2.Messages, time.Second)
+	if msg2.Type != TypeFolderEntries {
+		t.Fatalf("user 2 after re-grant got %s, want folder.entries", msg2.Type)
+	}
+}
+
+func TestHubCoalesceNestedRenameFlushesSequentially(t *testing.T) {
+	hub := NewHub(Options{
+		DebounceWindow:  40 * time.Millisecond,
+		MaxCoalesceWait: 120 * time.Millisecond,
+	})
+	defer hub.Close()
+
+	sub, _, _ := hub.SubscribeUser(1, "s1", 0, "")
+	defer sub.Close()
+
+	// Nested rename: A -> B followed by B/x -> D/x must flush sequentially.
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Renames:  []RenameDelta{{From: "A", To: "B"}},
+	})
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Renames:  []RenameDelta{{From: "B/x", To: "D/x"}},
+	})
+
+	first := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	second := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	if len(first.Renames) != 1 || first.Renames[0] != (RenameDelta{From: "A", To: "B"}) {
+		t.Fatalf("first rename batch = %+v, want [A->B]", first.Renames)
+	}
+	if len(second.Renames) != 1 || second.Renames[0] != (RenameDelta{From: "B/x", To: "D/x"}) {
+		t.Fatalf("second rename batch = %+v, want [B/x->D/x]", second.Renames)
+	}
+
+	// Exact chain A -> B -> C still coalesces cleanly into A -> C.
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Renames:  []RenameDelta{{From: "X", To: "Y"}},
+	})
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Renames:  []RenameDelta{{From: "Y", To: "Z"}},
+	})
+	chained := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	if len(chained.Renames) != 1 || chained.Renames[0] != (RenameDelta{From: "X", To: "Z"}) {
+		t.Fatalf("chained rename batch = %+v, want [X->Z]", chained.Renames)
+	}
+}
+
+func TestHubRequestResyncAllSignalsSubscribersAndInvalidatesReplay(t *testing.T) {
+	hub := NewHub(Options{HistorySize: 16})
+	defer hub.Close()
+
+	seqBefore := hub.PublishToUsers([]int64{1}, Message{Type: TypeDevicesChanged})
+
+	userSub, _, _ := hub.SubscribeUser(1, "s1", 0, "")
+	defer userSub.Close()
+	shareSub, _, _ := hub.SubscribeShare(5, 0, "")
+	defer shareSub.Close()
+
+	hub.RequestResyncAll()
+
+	select {
+	case <-userSub.Resync:
+	default:
+		t.Fatal("expected user subscriber resync signal")
+	}
+	select {
+	case <-shareSub.Resync:
+	default:
+		t.Fatal("expected share subscriber resync signal")
+	}
+
+	// Offline client reconnecting with seqBefore must receive Resync=true.
+	offlineSub, info, replay := hub.SubscribeUser(1, "s2", seqBefore, hub.ServerID())
+	defer offlineSub.Close()
+	if !info.Resync || len(replay) != 0 {
+		t.Fatalf("expected resync for offline client after RequestResyncAll, got info=%+v replay=%d", info, len(replay))
+	}
+}

@@ -80,7 +80,7 @@ test('Home patches engine status, conflicts, folders, and sizes live without /st
     expect(screen.getByText('2 files have two versions.')).toBeInTheDocument();
     expect(screen.getByText('Family')).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: '4.9 KB' })).toBeInTheDocument();
-    expect(reloadSpy).toHaveBeenCalledWith({ only: ['stats'] });
+    expect(reloadSpy).toHaveBeenCalledWith(expect.objectContaining({ only: ['stats'] }));
 
     vi.useRealTimers();
 });
@@ -360,6 +360,133 @@ test('ShareView and ShareDrop patch live updates and handle revocation', () => {
         });
     });
     expect(screen.getByText(/5\.9 KB of 9\.8 KB left/)).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+});
+
+test('Home preserves newer realtime stats arriving during an in-flight stats reload', () => {
+    let capturedOnSuccess: ((page: { props: Record<string, unknown> }) => void) | undefined;
+    vi.spyOn(router, 'reload').mockImplementation((opts?: Record<string, unknown>) => {
+        capturedOnSuccess = opts?.onSuccess as typeof capturedOnSuccess;
+        return undefined as never;
+    });
+
+    const initialProps = {
+        user: baseUser,
+        engineRunning: true,
+        folders: [
+            {
+                id: 1,
+                name: 'My files',
+                kind: 'personal' as const,
+                role: 'editor' as const,
+                mine: true,
+                can_trash: true,
+            },
+        ],
+        stats: {
+            sizes: { 1: 1000 },
+            conflicts_count: 0,
+            storage: { total_bytes: 1000 },
+        },
+    };
+
+    const { rerender } = render(<Home {...initialProps} />);
+
+    // Folder 2 added -> triggers in-flight stats reload.
+    act(() => {
+        appRealtime.dispatchForTesting({
+            type: 'folders.changed',
+            seq: 1,
+            payload: {
+                action: 'upsert',
+                folder_id: 2,
+                folder_name: 'Family',
+                folder: { id: 2, name: 'Family', kind: 'shared', role: 'editor', mine: true, can_trash: true },
+            },
+        });
+    });
+
+    // Newer size (5000 B) and conflict count (3) arrive BEFORE the reload finishes.
+    act(() => {
+        appRealtime.dispatchForTesting({
+            type: 'folder.entries',
+            seq: 2,
+            payload: { folder_id: 1, folder_name: 'My files', folder_bytes: 5_000 },
+        });
+        appRealtime.dispatchForTesting({
+            type: 'conflicts.changed',
+            seq: 3,
+            payload: { folder_id: 1, conflicts: [], total_conflicts: 3 },
+        });
+    });
+
+    // Stale reload response returns older size (1000 B) for folder 1 and conflicts_count=0,
+    // plus folder 2's initial size (2000 B).
+    const staleResponseStats = {
+        sizes: { 1: 1000, 2: 2000 },
+        conflicts_count: 0,
+        storage: { total_bytes: 3000 },
+    };
+    act(() => {
+        capturedOnSuccess?.({ props: { stats: staleResponseStats } });
+        rerender(<Home {...initialProps} stats={staleResponseStats} />);
+    });
+
+    // Folder 1 must keep 4.9 KB (5000 B), folder 2 gets 2.0 KB (2000 B), and 3 conflicts stays visible!
+    expect(screen.getByRole('cell', { name: '4.9 KB' })).toBeInTheDocument();
+    expect(screen.getByRole('cell', { name: '2.0 KB' })).toBeInTheDocument();
+    expect(screen.getByText('3 files have two versions.')).toBeInTheDocument();
+});
+
+test('ShareView closes open preview with notice when resync snapshot omits the file', () => {
+    class StubWS {
+        readyState = 1;
+        send = vi.fn();
+        close = vi.fn();
+    }
+    vi.stubGlobal('WebSocket', StubWS);
+
+    let capturedOnSuccess: ((page: { props: Record<string, unknown> }) => void) | undefined;
+    vi.spyOn(router, 'reload').mockImplementation((opts?: Record<string, unknown>) => {
+        capturedOnSuccess = opts?.onSuccess as typeof capturedOnSuccess;
+        return undefined as never;
+    });
+
+    render(
+        <ShareView
+            slug="resync-slug"
+            name="Trip"
+            kind="dir"
+            size={0}
+            previewKind=""
+            expiresAt=""
+            entries={[
+                {
+                    name: 'sunset.jpg',
+                    path: 'sunset.jpg',
+                    kind: 'file',
+                    size: 4000,
+                    modified_at: '2026-12-25T10:00:00Z',
+                    preview_kind: 'image',
+                },
+            ]}
+        />,
+    );
+
+    fireEvent.click(screen.getByText('sunset.jpg'));
+    expect(screen.getByRole('dialog', { name: 'sunset.jpg' })).toBeInTheDocument();
+
+    const shareClient = getShareRealtimeClientForTesting('resync-slug');
+    act(() => {
+        shareClient?.dispatchForTesting({ type: 'resync', payload: { reason: 'gap' } });
+    });
+    act(() => {
+        capturedOnSuccess?.({ props: { entries: [], size: 0 } });
+    });
+
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getAllByText('sunset.jpg was removed.').length).toBeGreaterThanOrEqual(1);
 
     vi.unstubAllGlobals();
 });

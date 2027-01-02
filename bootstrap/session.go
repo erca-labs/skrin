@@ -5,6 +5,8 @@ import (
 	"net/http"
 	"strings"
 
+	"go.laravel.com/config"
+	"go.laravel.com/crypt"
 	"go.laravel.com/middleware"
 	"go.laravel.com/session"
 	"go.laravel.com/web"
@@ -24,7 +26,18 @@ type startSession struct {
 func (m startSession) Handle(r *web.Request, next web.Next) *web.Response {
 	start := m.StartSession
 	if start.Store != nil {
-		services.From(r).SetSessionStore(start.Store)
+		cfg := config.From(r).Session
+		var enc *crypt.Encrypter
+		if cfg.Encrypt {
+			if e, err := crypt.From(r); err == nil {
+				enc = e
+			}
+		}
+		services.From(r).SetSessionReader(services.SessionReader{
+			Store:     start.Store,
+			Encrypter: enc,
+			Encrypt:   cfg.Encrypt,
+		})
 		if isBackground(r) {
 			start.Store = readOnlyStore{start.Store}
 		}

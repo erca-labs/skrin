@@ -106,10 +106,16 @@ type sidebarFolder struct {
 	Kind string `json:"kind"`
 }
 
+type realtimeCursor struct {
+	Seq      uint64 `json:"seq"`
+	ServerID string `json:"server_id"`
+}
+
 // share gives every page what the sidebar shows: the folders, and for the owner whether there is a newer Skrin. It's read
-// after the handler, so a change it made shows.
+// after the handler, so a change it made shows. The realtime cursor is captured eagerly before the handler runs so the
+// first WebSocket connection can replay any changes that occurred between page queries and socket subscription.
 func share(r *web.Request) (inertia.Props, error) {
-	return inertia.Props{
+	props := inertia.Props{
 		"sidebarFolders": inertia.Lazy(func(ctx context.Context) ([]sidebarFolder, error) {
 			current := models.CurrentUser(r)
 			if current == nil {
@@ -135,5 +141,10 @@ func share(r *web.Request) (inertia.Props, error) {
 
 			return update.State == updates.Available, err
 		}),
-	}, nil
+	}
+	if svc := services.From(r); svc != nil && svc.Realtime != nil {
+		seq, serverID := svc.Realtime.Snapshot()
+		props["realtime"] = realtimeCursor{Seq: seq, ServerID: serverID}
+	}
+	return props, nil
 }
