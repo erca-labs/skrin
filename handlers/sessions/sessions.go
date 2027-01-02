@@ -12,6 +12,8 @@ import (
 
 	"app/accounts"
 	"app/handlers/oauth"
+	"app/models"
+	"app/services"
 )
 
 type form struct {
@@ -59,8 +61,13 @@ func Store(r *web.Request) *web.Response {
 }
 
 func Destroy(r *web.Request) *web.Response {
+	current := models.CurrentUser(r)
+	sessionID := r.Session().ID()
 	if err := auth.LogoutCurrentDevice(r); err != nil {
 		return web.Fail(err)
+	}
+	if current != nil {
+		services.From(r).PublishSessionRevoked(current.ID, sessionID)
 	}
 
 	return web.RedirectRoute("login")

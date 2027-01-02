@@ -20,6 +20,7 @@ import { FolderMenu, type ViewMode } from '@/components/FolderMenu';
 import { FolderPicker } from '@/components/FolderPicker';
 import { PhoneBarButtons } from '@/components/PhoneBar';
 import { PreviewImage } from '@/components/PreviewImage';
+import { RealtimeToastCard } from '@/components/RealtimeToast';
 import { RestoreActions } from '@/components/RestoreActions';
 import { RowLabel } from '@/components/RowLabel';
 import { RowMenu } from '@/components/RowMenu';
@@ -741,6 +742,13 @@ export default function Show() {
 
             <Section title="Sessions">
                 <SessionList sessions={sampleSessions} onSignOut={() => undefined} />
+            </Section>
+
+            <Section title="Live updates">
+                <div className="grid max-w-80 gap-2">
+                    <RealtimeToastCard message="Removed notes.pdf" onDismiss={() => undefined} />
+                    <RealtimeToastCard message="3 files changed in Photos" onDismiss={() => undefined} />
+                </div>
             </Section>
 
             <Section title="Dialog">

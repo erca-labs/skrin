@@ -2,7 +2,31 @@
 // transfer engine (e.g. a Syncthing sidecar or rclone).
 package engine
 
-import "context"
+import (
+	"context"
+	"time"
+)
+
+// EventKind identifies a normalized change reported by the sync engine.
+type EventKind string
+
+const (
+	EventFilesChanged       EventKind = "files_changed"
+	EventFolderStatus       EventKind = "folder_status"
+	EventDeviceConnected    EventKind = "device_connected"
+	EventDeviceDisconnected EventKind = "device_disconnected"
+)
+
+// Event is an engine-agnostic change event streamed from the transfer engine.
+type Event struct {
+	ID       int64
+	Kind     EventKind
+	FolderID string   // engine folder key (e.g. "skrin-1")
+	DeviceID string   // engine device ID for device events
+	Paths    []string // slash-separated paths relative to the folder root
+	Action   string   // optional engine hint ("added", "modified", "deleted", "update")
+	State    string   // folder state for EventFolderStatus
+}
 
 // DeviceStatus summarizes a paired device's sync state for the UI.
 type DeviceStatus struct {
@@ -46,4 +70,7 @@ type SyncEngine interface {
 	DeviceStatus(ctx context.Context, externalID string) (DeviceStatus, error)
 	FolderStatus(ctx context.Context, folderID string) (FolderStatus, error)
 	ListConflicts(ctx context.Context, folderID string) ([]string, error)
+	// PollEvents waits up to timeout for normalized engine events newer than since.
+	// Passing since <= 0 anchors to the current latest event ID without replaying older history.
+	PollEvents(ctx context.Context, since int64, timeout time.Duration) ([]Event, int64, error)
 }

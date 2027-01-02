@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
 
+import { RealtimeToastViewport } from '@/components/RealtimeToast';
 import { Wordmark } from '@/components/Wordmark';
 
 /** What someone with a share link sees: the same sheet as in the app, without the way into it. */
@@ -10,6 +11,7 @@ export function PublicLayout({ children }: { children: ReactNode }) {
                 <Wordmark />
                 {children}
             </main>
+            <RealtimeToastViewport />
         </div>
     );
 }

@@ -96,7 +96,15 @@ func Store(r *web.Request) *web.Response {
 	passkeys.MarkConfirmed(r)
 
 	if invite.FolderID != nil {
-		services.From(r).NotifyAgentUsers(user.ID)
+		if folder, err := model.Query[models.Folder]().Find(r, *invite.FolderID); err == nil {
+			role := models.MemberRoleViewer
+			if invite.FolderRole != nil && *invite.FolderRole != "" {
+				role = *invite.FolderRole
+			}
+			services.From(r).PublishFolderMemberChanged(r, folder, user.ID, role, "")
+		} else {
+			services.From(r).NotifyAgentUsers(user.ID)
+		}
 		return web.Redirect("/folders/" + itoa(*invite.FolderID))
 	}
 

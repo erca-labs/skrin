@@ -1,6 +1,6 @@
 import { Form } from '@inertiajs/react';
 import { CheckCircle2Icon } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { type ReactNode, useEffect, useState } from 'react';
 
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { EmptyState } from '@/components/EmptyState';
@@ -11,6 +11,7 @@ import { appLayout } from '@/layouts/AppLayout';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { formatBytes, formatLocation, formatVersionDate } from '@/lib/format';
+import { useRealtimeMessage } from '@/lib/realtime';
 
 interface ConflictEntry {
     folder_id: number;
@@ -89,6 +90,18 @@ function Choice({
 }
 
 export default function Conflicts({ conflicts, notice }: Props) {
+    const [liveConflicts, setLiveConflicts] = useState(conflicts);
+
+    useEffect(() => setLiveConflicts(conflicts), [conflicts]);
+
+    useRealtimeMessage((msg) => {
+        if (msg.type !== 'conflicts.changed') {
+            return;
+        }
+        const { folder_id: folderId, conflicts: nextForFolder } = msg.payload;
+        setLiveConflicts((prev) => [...prev.filter((item) => item.folder_id !== folderId), ...nextForFolder]);
+    });
+
     return (
         <>
             <PhoneBar back={{ href: '/', label: 'Folders' }} />
@@ -111,13 +124,13 @@ export default function Conflicts({ conflicts, notice }: Props) {
                 </Alert>
             )}
 
-            {conflicts.length === 0 ? (
+            {liveConflicts.length === 0 ? (
                 <EmptyState icon={CheckCircle2Icon} title="No conflicts to review" iconClassName="text-up-text">
                     Every synced file has a single clean version.
                 </EmptyState>
             ) : (
                 <div className="grid gap-10">
-                    {conflicts.map((item) => (
+                    {liveConflicts.map((item) => (
                         <article key={`${item.folder_id}:${item.conflict_path}`} className="grid gap-4">
                             <div className="grid min-w-0 gap-0.5">
                                 <h2 className="wrap-anywhere">Two versions of {item.name}</h2>

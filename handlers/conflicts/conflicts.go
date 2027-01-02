@@ -143,6 +143,8 @@ func Resolve(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	svc := services.From(r)
+	origin := services.OriginFromRequest(r)
 	if trashedKey != "" {
 		item := models.TrashItem{
 			FolderID:     access.Folder.ID,
@@ -157,7 +159,12 @@ func Resolve(r *web.Request) *web.Response {
 		if err := model.Create(r, &item); err != nil {
 			return web.Fail(err)
 		}
+		svc.PublishTrashItemAdded(r, access.Folder, item, origin)
 	}
+	if trashedOrig != "" {
+		svc.PublishFolderFilesChanged(r, access.Folder, origin, []string{trashedOrig}, nil, nil, nil)
+	}
+	svc.PublishConflictsChanged(r, access.Folder, origin)
 
 	message := "Conflict resolved. Discarded copy moved to Trash."
 	if input.Choice == storage.ConflictKeepBoth {

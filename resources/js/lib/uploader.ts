@@ -1,3 +1,5 @@
+import { CLIENT_ID_HEADER, getClientId } from '@/lib/realtime';
+
 const TUS_VERSION = '1.0.0';
 const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB chunks resume cleanly on flaky mobile Wi-Fi.
 const MAX_RETRIES = 3;
@@ -53,6 +55,7 @@ function tusHeaders(extra: Record<string, string> = {}): Record<string, string> 
     const token = csrfToken();
     return {
         'Tus-Resumable': TUS_VERSION,
+        [CLIENT_ID_HEADER]: getClientId(),
         ...(token ? { 'X-CSRF-TOKEN': token } : {}),
         ...extra,
     };

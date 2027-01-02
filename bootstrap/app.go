@@ -68,6 +68,35 @@ func Options() laravel.Options {
 		Schema:     schema.Dumps,
 		Commands:   commands.All,
 		Services:   laravel.BuildServices(services.New),
+		Ticks: []laravel.Tick{
+			{
+				Name:        "realtime-engine-events",
+				Every:       150 * time.Millisecond,
+				Immediately: true,
+				When:        func(host laravel.Host) bool { return host.IsServer() },
+				Run: func(ctx context.Context) error {
+					svc := services.From(ctx)
+					if svc == nil || !svc.SyncConfigured {
+						return nil
+					}
+					return svc.PollEngineEventsOnce(ctx, 2*time.Second)
+				},
+			},
+			{
+				// Close all active WebSocket connections and hub timers on graceful server shutdown.
+				// A 100-year interval ensures this tick only runs via RunOnShutdown.
+				Name:          "realtime-shutdown",
+				Every:         100 * 365 * 24 * time.Hour,
+				RunOnShutdown: true,
+				When:          func(host laravel.Host) bool { return host.IsServer() },
+				Run: func(ctx context.Context) error {
+					if svc := services.From(ctx); svc != nil && svc.Realtime != nil {
+						svc.Realtime.Close()
+					}
+					return nil
+				},
+			},
+		},
 	}
 }
 

@@ -1,16 +1,20 @@
+import { router } from '@inertiajs/react';
 import { DownloadIcon, FolderIcon } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 
 import { EmptyState } from '@/components/EmptyState';
 import { EntryIcon } from '@/components/EntryIcon';
 import { FilePreview, type PreviewKind } from '@/components/FilePreview';
 import { FilePreviewDialog } from '@/components/FilePreviewDialog';
 import { RowLabel } from '@/components/RowLabel';
+import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PublicLayout } from '@/layouts/PublicLayout';
 import { formatBytes, formatDate } from '@/lib/format';
+import { useShareRealtime } from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
+import { formatChangeSummaryToast, pushToast } from '@/lib/toast';
 import type { Entry } from '@/pages/Folder';
 
 interface Props {
@@ -23,8 +27,101 @@ interface Props {
     expiresAt: string;
 }
 
+function sortShareEntries(items: Entry[]): Entry[] {
+    return [...items].sort((a, b) => {
+        if (a.kind !== b.kind) {
+            return a.kind === 'dir' ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
+    });
+}
+
+function revokedMessage(reason: string): string {
+    switch (reason) {
+        case 'share_expired':
+            return 'This link has expired.';
+        case 'share_password_changed':
+            return 'This link now requires a different password. Reload the page to enter it.';
+        default:
+            return 'This share link is no longer available.';
+    }
+}
+
 export default function ShareView({ slug, name, kind, size, previewKind, entries, expiresAt }: Props) {
+    const [liveSize, setLiveSize] = useState(size);
+    const [liveEntries, setLiveEntries] = useState(entries);
     const [previewItem, setPreviewItem] = useState<Entry | null>(null);
+    const [notice, setNotice] = useState<string | null>(null);
+    const [revokedReason, setRevokedReason] = useState<string | null>(null);
+
+    useEffect(() => setLiveSize(size), [size]);
+    useEffect(() => setLiveEntries(entries), [entries]);
+
+    useShareRealtime(slug, {
+        onMessage: (msg) => {
+            if (msg.type !== 'share.entries') {
+                return;
+            }
+            const { size: nextSize, upserts = [], removed = [], renames = [], summary } = msg.payload;
+            if (typeof nextSize === 'number') {
+                setLiveSize(nextSize);
+            }
+            if (upserts.length > 0 || removed.length > 0) {
+                const removedSet = new Set(removed);
+                setLiveEntries((prev) => {
+                    const kept = prev.filter((item) => !removedSet.has(item.path));
+                    const byPath = new Map(kept.map((item) => [item.path, item]));
+                    for (const entry of upserts) {
+                        byPath.set(entry.path, entry);
+                    }
+                    return sortShareEntries(Array.from(byPath.values()));
+                });
+
+                const renameFromMap = new Map(renames.map((rn) => [rn.from, rn.to]));
+                const upsertByPath = new Map(upserts.map((entry) => [entry.path, entry]));
+                if (previewItem) {
+                    const renamedTo = renameFromMap.get(previewItem.path);
+                    if (renamedTo) {
+                        const target = upsertByPath.get(renamedTo);
+                        if (target) {
+                            setPreviewItem(target);
+                        } else {
+                            const nextName = renamedTo.split('/').pop() ?? previewItem.name;
+                            setPreviewItem({ ...previewItem, path: renamedTo, name: nextName });
+                        }
+                    } else if (removedSet.has(previewItem.path)) {
+                        setPreviewItem(null);
+                        setNotice(`${previewItem.name} was removed.`);
+                        pushToast({ message: `${previewItem.name} was removed.` });
+                    } else {
+                        const updated = upsertByPath.get(previewItem.path);
+                        if (updated) {
+                            setPreviewItem(updated);
+                        }
+                    }
+                }
+            }
+
+            const toastMsg = formatChangeSummaryToast(summary, name, false);
+            if (toastMsg) {
+                pushToast({
+                    message: toastMsg,
+                    scopeKey: `share:${slug}`,
+                    count: summary?.count ?? 1,
+                    action: summary?.action ?? 'changed',
+                    folderName: name,
+                });
+            }
+        },
+        onResync: () => {
+            router.reload({ only: ['entries', 'size'] });
+        },
+        onRevoked: (payload) => {
+            setPreviewItem(null);
+            setRevokedReason(payload.reason);
+        },
+    });
+
     const fileUrl = (action: 'download' | 'preview', relPath?: string) => {
         const base = `/s/${slug}/${action}`;
         return relPath ? `${base}?path=${encodeURIComponent(relPath)}` : base;
@@ -37,18 +134,18 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
                     <h1 className="wrap-anywhere">{name}</h1>
                     <p className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground tabular-nums">
                         {kind === 'file' ? (
-                            <span>{formatBytes(size)}</span>
+                            <span>{formatBytes(liveSize)}</span>
                         ) : (
-                            entries.length > 0 && (
+                            liveEntries.length > 0 && (
                                 <span>
-                                    {entries.length} {entries.length === 1 ? 'item' : 'items'}
+                                    {liveEntries.length} {liveEntries.length === 1 ? 'item' : 'items'}
                                 </span>
                             )
                         )}
                         {expiresAt && <span>Expires {formatDate(expiresAt)}</span>}
                     </p>
                 </div>
-                {kind === 'file' && (
+                {!revokedReason && kind === 'file' && (
                     <Button asChild>
                         <a href={fileUrl('download')}>
                             <DownloadIcon aria-hidden="true" />
@@ -56,7 +153,7 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
                         </a>
                     </Button>
                 )}
-                {kind === 'dir' && entries.length > 0 && (
+                {!revokedReason && kind === 'dir' && liveEntries.length > 0 && (
                     <Button asChild>
                         <a href={fileUrl('download')} title={`Download ${name} as one ZIP`}>
                             <DownloadIcon aria-hidden="true" />
@@ -66,19 +163,31 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
                 )}
             </div>
 
-            {kind === 'file' && previewKind && (
+            {revokedReason && (
+                <Alert>
+                    <p className="text-sm">{revokedMessage(revokedReason)}</p>
+                </Alert>
+            )}
+
+            {notice && !revokedReason && (
+                <Alert>
+                    <p className="text-sm">{notice}</p>
+                </Alert>
+            )}
+
+            {!revokedReason && kind === 'file' && previewKind && (
                 <div className="flex items-center justify-center overflow-auto rounded-lg bg-muted p-2">
                     <FilePreview kind={previewKind} src={fileUrl('preview')} name={name} />
                 </div>
             )}
 
-            {kind === 'dir' && entries.length === 0 && (
+            {!revokedReason && kind === 'dir' && liveEntries.length === 0 && (
                 <EmptyState icon={FolderIcon} title="This folder is empty">
                     Nothing has been added yet. Try the link again later.
                 </EmptyState>
             )}
 
-            {kind === 'dir' && entries.length > 0 && (
+            {!revokedReason && kind === 'dir' && liveEntries.length > 0 && (
                 <Table>
                     <TableHeader className="max-md:hidden">
                         <TableRow>
@@ -90,7 +199,7 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
                         </TableRow>
                     </TableHeader>
                     <TableBody>
-                        {entries.map((item) => (
+                        {liveEntries.map((item) => (
                             <TableRow
                                 key={item.path}
                                 onClick={item.kind === 'file' ? clickRowMain : undefined}

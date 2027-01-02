@@ -14,7 +14,9 @@ import (
 	"go.laravel.com/web"
 
 	"app/accounts"
+	"app/internal/realtime"
 	"app/internal/storage"
+	"app/models"
 	"app/services"
 )
 
@@ -143,18 +145,33 @@ func moveSeveral(r *web.Request, access accounts.AccessibleFolder, root string, 
 
 	picked, failed := selection(paths)
 	done := 0
+	var movedTo []string
+	var movedFrom []string
+	var renames []realtime.RenameDelta
 	for _, p := range picked {
 		if target == p || strings.HasPrefix(target, p+"/") {
 			failed = append(failed, failure{Path: p, Name: path.Base(p), Reason: reasonIntoItself})
 
 			continue
 		}
-		if _, err := box.Move(root, p, target, trashed...); err != nil {
+		moved, err := box.Move(root, p, target, trashed...)
+		if err != nil {
 			failed = append(failed, failure{Path: p, Name: path.Base(p), Reason: reasonFor(r, err)})
 
 			continue
 		}
+		movedFrom = append(movedFrom, p)
+		movedTo = append(movedTo, moved)
+		renames = append(renames, realtime.RenameDelta{From: p, To: moved})
 		done++
+	}
+	if done > 0 {
+		summary := &realtime.ChangeSummary{Action: "moved", Count: done}
+		if done == 1 {
+			summary.Name = path.Base(movedFrom[0])
+			summary.ToName = path.Base(movedTo[0])
+		}
+		services.From(r).PublishFolderFilesChanged(r, access.Folder, services.OriginFromRequest(r), movedTo, movedFrom, renames, summary)
 	}
 
 	where := target
@@ -168,8 +185,11 @@ func moveSeveral(r *web.Request, access accounts.AccessibleFolder, root string, 
 func trashSeveral(r *web.Request, access accounts.AccessibleFolder, root string, paths []string) *web.Response {
 	picked, failed := selection(paths)
 	done := 0
+	var removed []string
+	var trashedItems []models.TrashItem
 	for _, p := range picked {
-		if _, err := trashOne(r, access, root, p); err != nil {
+		item, err := trashOne(r, access, root, p)
+		if err != nil {
 			reason := reasonFor(r, err)
 			if errors.Is(err, errTrashRecord) {
 				reason = "It could not be added to Trash, so it was left where it was. Try again."
@@ -178,7 +198,21 @@ func trashSeveral(r *web.Request, access accounts.AccessibleFolder, root string,
 
 			continue
 		}
+		removed = append(removed, p)
+		trashedItems = append(trashedItems, item)
 		done++
+	}
+	if done > 0 {
+		svc := services.From(r)
+		origin := services.OriginFromRequest(r)
+		summary := &realtime.ChangeSummary{Action: "removed", Count: done}
+		if done == 1 {
+			summary.Name = trashedItems[0].Name
+		}
+		svc.PublishFolderFilesChanged(r, access.Folder, origin, nil, removed, nil, summary)
+		for _, item := range trashedItems {
+			svc.PublishTrashItemAdded(r, access.Folder, item, origin)
+		}
 	}
 
 	return finish(r, bulkResult{Action: "trash", Done: done, Failed: failed}, picked, "Moved", "to Trash")

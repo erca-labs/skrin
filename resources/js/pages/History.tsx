@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react';
 import { HistoryIcon } from 'lucide-react';
+import { useEffect, useState } from 'react';
 
 import { Breadcrumbs } from '@/components/Breadcrumbs';
 import { EmptyState } from '@/components/EmptyState';
@@ -11,6 +12,7 @@ import { appLayout } from '@/layouts/AppLayout';
 import { Alert } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatBytes, formatLocation, formatVersionDate } from '@/lib/format';
+import { useRealtimeMessage } from '@/lib/realtime';
 
 interface VersionEntry {
     folder_id: number;
@@ -33,6 +35,22 @@ interface Props {
 }
 
 export default function History({ versions, notice }: Props) {
+    const [liveVersions, setLiveVersions] = useState(versions);
+
+    useEffect(() => setLiveVersions(versions), [versions]);
+
+    useRealtimeMessage((msg) => {
+        if (msg.type !== 'history.changed') {
+            return;
+        }
+        const { folder_id: folderId, versions: nextForFolder } = msg.payload;
+        setLiveVersions((prev) =>
+            [...(prev ?? []).filter((item) => item.folder_id !== folderId), ...nextForFolder].sort(
+                (a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at),
+            ),
+        );
+    });
+
     return (
         <>
             <PhoneBar back={{ href: '/trash', label: 'Trash' }} />
@@ -54,11 +72,11 @@ export default function History({ versions, notice }: Props) {
                 </Alert>
             )}
 
-            {versions === undefined ? (
+            {liveVersions === undefined ? (
                 <p role="status" className="text-sm text-muted-foreground">
                     Looking for earlier copies…
                 </p>
-            ) : versions.length === 0 ? (
+            ) : liveVersions.length === 0 ? (
                 <EmptyState icon={HistoryIcon} title="No previous versions yet">
                     When a synced Mac replaces a file, the copy it had before shows up here. Deleted files are in Trash.
                 </EmptyState>
@@ -76,7 +94,7 @@ export default function History({ versions, notice }: Props) {
                         </TableRow>
                     </TableHeader>
                     <TableBody>
-                        {versions.map((item) => (
+                        {liveVersions.map((item) => (
                             <TableRow key={`${item.folder_id}:${item.version_path}`}>
                                 <TableCell className="w-full max-w-0 max-md:first:after:left-15 lg:w-1/2">
                                     <RowLabel

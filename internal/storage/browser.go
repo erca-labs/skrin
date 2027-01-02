@@ -75,6 +75,52 @@ func ValidateName(name string) (string, error) {
 	return trimmed, nil
 }
 
+// StatEntry returns the visible Entry at relPath inside folderRoot.
+// Returns (Entry{}, false, nil) if the path does not exist, is hidden, or is a symlink.
+func (b *Box) StatEntry(folderRoot, relPath string) (Entry, bool, error) {
+	cleaned := cleanExact(relPath)
+	if cleaned == "" || HasHiddenPart(cleaned) {
+		return Entry{}, false, nil
+	}
+	target, err := b.Resolve(folderRoot, cleaned)
+	if err != nil {
+		return Entry{}, false, err
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Entry{}, false, nil
+		}
+		return Entry{}, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return Entry{}, false, nil
+	}
+
+	name := norm.NFC.String(info.Name())
+	if IsHidden(name) || name == trashDirName || name == thumbsDirName {
+		return Entry{}, false, nil
+	}
+
+	kind := "file"
+	size := info.Size()
+	preview := PreviewKind(name)
+	if info.IsDir() {
+		kind = "dir"
+		size = 0
+		preview = ""
+	}
+
+	return Entry{
+		Name:        name,
+		Path:        cleaned,
+		Kind:        kind,
+		Size:        size,
+		ModifiedAt:  info.ModTime().UTC(),
+		PreviewKind: preview,
+	}, true, nil
+}
+
 // List reads the visible entries of relPath under folderRoot, sorted directories first then by name.
 // Directories have no size here, since counting one means walking it: Stats has their sizes.
 func (b *Box) List(folderRoot, relPath string) ([]Entry, error) {

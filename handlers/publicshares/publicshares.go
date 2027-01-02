@@ -25,6 +25,7 @@ import (
 	"app/accounts"
 	"app/internal/pictures"
 	"app/internal/previews"
+	"app/internal/realtime"
 	"app/internal/storage"
 	uploadstore "app/internal/uploads"
 	"app/internal/zipdownload"
@@ -234,6 +235,8 @@ func serveShared(r *web.Request, inline bool) *web.Response {
 
 	if !inline {
 		_ = model.Update(r, &share, db.Values{"download_count": share.DownloadCount + 1})
+		share.DownloadCount++
+		services.From(r).PublishShareCreated(r, folder, share, "")
 	}
 	if isZip {
 		return zipdownload.Response(r, target, name)
@@ -332,7 +335,7 @@ func DropCreate(r *web.Request) *web.Response {
 	}
 
 	if up.Length == 0 {
-		if err := finalizeDropUpload(r, svc, share.ID, up, root); err != nil {
+		if err := finalizeDropUpload(r, svc, folder, share.ID, up, root); err != nil {
 			return dropFinalizeError(err)
 		}
 	}
@@ -411,7 +414,7 @@ func DropPatch(r *web.Request) *web.Response {
 		if err != nil {
 			return web.Fail(err)
 		}
-		if err := finalizeDropUpload(r, svc, share.ID, up, root); err != nil {
+		if err := finalizeDropUpload(r, svc, folder, share.ID, up, root); err != nil {
 			return dropFinalizeError(err)
 		}
 	}
@@ -513,8 +516,8 @@ func matchesDropShare(up uploadstore.Upload, share models.Share) bool {
 	return up.ShareID == 0 || up.ShareID == share.ID
 }
 
-func finalizeDropUpload(r *web.Request, svc *services.Services, shareID int64, up uploadstore.Upload, root string) error {
-	_, err := svc.Uploads.FinalizeWith(up, root, func() error {
+func finalizeDropUpload(r *web.Request, svc *services.Services, folder models.Folder, shareID int64, up uploadstore.Upload, root string) error {
+	finalRel, err := svc.Uploads.FinalizeWith(up, root, func() error {
 		_, err := db.Table("shares").
 			WhereEq("id", shareID).
 			Update(r, db.Values{
@@ -525,8 +528,19 @@ func finalizeDropUpload(r *web.Request, svc *services.Services, shareID int64, u
 
 		return err
 	})
+	if err != nil {
+		return err
+	}
 
-	return err
+	origin := services.OriginFromRequest(r)
+	svc.PublishFolderFilesChanged(r, folder, origin, []string{finalRel}, nil, nil, &realtime.ChangeSummary{
+		Action: "added",
+		Count:  1,
+		Name:   path.Base(finalRel),
+	})
+	svc.PublishShareDropQuota(r, folder, shareID, origin)
+
+	return nil
 }
 
 // dropFinalizeError isn't a 409, which the client reads as an offset mismatch.

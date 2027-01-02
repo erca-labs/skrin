@@ -130,6 +130,7 @@ func UpdatePassword(r *web.Request) *web.Response {
 	if err := accounts.RevokeResetLinksOf(r, user.ID); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishOtherSessionsRevoked(user.ID, r.Session().ID())
 
 	if had {
 		r.Session().Flash("account_notice", "Password changed. You're signed out everywhere else.")
@@ -154,6 +155,7 @@ func DestroySession(r *web.Request) *web.Response {
 	if err := accounts.DestroySession(r, user.ID, id); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishSessionRevoked(user.ID, id)
 	if err := forgetRememberCookies(r, user); err != nil {
 		return web.Fail(err)
 	}
@@ -167,6 +169,7 @@ func DestroyOtherSessions(r *web.Request) *web.Response {
 	if err := accounts.DestroyOtherSessionsOf(r, user.ID, r.Session().ID()); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishOtherSessionsRevoked(user.ID, r.Session().ID())
 	if err := forgetRememberCookies(r, user); err != nil {
 		return web.Fail(err)
 	}

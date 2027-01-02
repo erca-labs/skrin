@@ -25,6 +25,7 @@ import (
 	"app/handlers/passkeys"
 	"app/handlers/people"
 	"app/handlers/publicshares"
+	"app/handlers/realtime"
 	"app/handlers/resets"
 	"app/handlers/sessions"
 	"app/handlers/settings"
@@ -54,6 +55,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 	tusPatchLimits := web.Limits{Body: uploadstore.MaxChunkSize + 1}
 
 	route.Get("/s/{slug}", publicshares.Show).Name("shares.public")
+	route.Get("/s/{slug}/ws", publicshares.WebSocket).Timeout(0)
 	route.Post("/s/{slug}/unlock", publicshares.Unlock)
 	route.Get("/s/{slug}/download", publicshares.Download)
 	route.Get("/s/{slug}/preview", publicshares.Preview)
@@ -79,6 +81,7 @@ func Web(route *routing.Router, cfg *config.Config) {
 
 	route.Middleware(accounts.RequireSetup{}, auth.Authenticate{}).Group(func(route *routing.Router) {
 		route.Get("/", home.Index).Name("home")
+		route.Get("/ws", realtime.Connect).Timeout(0)
 		route.Delete("/session", sessions.Destroy)
 
 		route.Post("/folders", folders.Store)

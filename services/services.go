@@ -13,6 +13,7 @@ import (
 
 	"app/internal/engine"
 	"app/internal/oidc"
+	"app/internal/realtime"
 	"app/internal/storage"
 	"app/internal/uploads"
 )
@@ -41,9 +42,15 @@ type Services struct {
 	MacReleases string
 	// AgentEventKeepAlive overrides the SSE keep-alive interval for /api/agent/events when positive.
 	AgentEventKeepAlive time.Duration
+	// Realtime is the shared in-process event hub backing browser WebSockets and skrin-agent SSE push.
+	Realtime *realtime.Hub
+	// WSPingInterval overrides the WebSocket heartbeat ping interval when positive.
+	WSPingInterval time.Duration
+	// WSPongTimeout overrides the WebSocket heartbeat pong timeout when positive.
+	WSPongTimeout time.Duration
 
-	sync   *syncReconcileState
-	agents *agentHub
+	sync          *syncReconcileState
+	engineWatcher *engineWatcherState
 }
 
 func New(env *config.Env, _ *laravel.App) Services {
@@ -108,8 +115,9 @@ func New(env *config.Env, _ *laravel.App) Services {
 		DatabaseBackups: env.Bool("SKRIN_DATABASE_BACKUPS", true),
 		UpdateChecks:    env.Bool("SKRIN_UPDATE_CHECKS", true),
 		MacReleases:     strings.TrimRight(env.String("SKRIN_MAC_RELEASES", ""), "/"),
+		Realtime:        realtime.NewHub(realtime.Options{}),
 		sync:            &syncReconcileState{},
-		agents:          newAgentHub(),
+		engineWatcher:   &engineWatcherState{},
 	}
 }
 

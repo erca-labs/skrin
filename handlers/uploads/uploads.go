@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path"
 	"strconv"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/accounts"
+	"app/internal/realtime"
 	"app/internal/storage"
 	uploadstore "app/internal/uploads"
 	"app/models"
@@ -85,9 +87,15 @@ func Create(r *web.Request) *web.Response {
 
 	// Zero-byte files are complete immediately.
 	if up.Length == 0 {
-		if _, err := svc.Uploads.Finalize(up, root); err != nil {
+		finalRel, err := svc.Uploads.Finalize(up, root)
+		if err != nil {
 			return finalizeError(err)
 		}
+		svc.PublishFolderFilesChanged(r, access.Folder, services.OriginFromRequest(r), []string{finalRel}, nil, nil, &realtime.ChangeSummary{
+			Action: "added",
+			Count:  1,
+			Name:   path.Base(finalRel),
+		})
 	}
 
 	res := web.NoContent()
@@ -168,9 +176,15 @@ func Patch(r *web.Request) *web.Response {
 		if err != nil {
 			return web.Fail(err)
 		}
-		if _, err := svc.Uploads.Finalize(up, root); err != nil {
+		finalRel, err := svc.Uploads.Finalize(up, root)
+		if err != nil {
 			return finalizeError(err)
 		}
+		svc.PublishFolderFilesChanged(r, access.Folder, services.OriginFromRequest(r), []string{finalRel}, nil, nil, &realtime.ChangeSummary{
+			Action: "added",
+			Count:  1,
+			Name:   path.Base(finalRel),
+		})
 	}
 
 	res := web.NoContent()

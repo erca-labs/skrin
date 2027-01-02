@@ -25,6 +25,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatBytes } from '@/lib/format';
+import { useRealtimeMessage, useRealtimeRevoked } from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
 
 interface FolderCard {
@@ -71,37 +72,116 @@ function accessLabel(folder: FolderCard): string {
     return folder.role === 'editor' ? 'Shared' : 'Shared, view only';
 }
 
+function sortFolderCards(items: FolderCard[]): FolderCard[] {
+    return [...items].sort((a, b) => {
+        if (a.kind !== b.kind) {
+            return a.kind === 'personal' ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
+    });
+}
+
 export default function Home({ folders, engineRunning = false, stats, notice, noticeInTrash = false }: Props) {
-    const storage = stats?.storage;
-    const conflictsCount = stats?.conflicts_count ?? 0;
+    const [liveFolders, setLiveFolders] = useState(folders);
+    const [liveStats, setLiveStats] = useState(stats);
     const [liveEngine, setLiveEngine] = useState(engineRunning);
-    const [liveConflicts, setLiveConflicts] = useState(conflictsCount);
+    const [liveConflicts, setLiveConflicts] = useState(stats?.conflicts_count ?? 0);
     const [createOpen, setCreateOpen] = useState(false);
     const [trashFolder, setTrashFolder] = useState<FolderCard | null>(null);
 
-    useEffect(() => setLiveEngine(engineRunning), [engineRunning]);
-    useEffect(() => setLiveConflicts(conflictsCount), [conflictsCount]);
-
+    useEffect(() => setLiveFolders(folders), [folders]);
     useEffect(() => {
-        const timer = window.setInterval(() => {
-            void fetch('/status', { headers: { Accept: 'application/json' } })
-                .then((res) => (res.ok ? res.json() : null))
-                .then((data: { engine_running?: boolean; conflicts_count?: number } | null) => {
-                    if (!data) {
-                        return;
-                    }
-                    if (typeof data.engine_running === 'boolean') {
-                        setLiveEngine(data.engine_running);
-                    }
-                    if (typeof data.conflicts_count === 'number') {
-                        setLiveConflicts(data.conflicts_count);
-                    }
-                })
-                .catch(() => undefined);
-        }, 30_000);
+        setLiveStats(stats);
+        setLiveConflicts(stats?.conflicts_count ?? 0);
+    }, [stats]);
+    useEffect(() => setLiveEngine(engineRunning), [engineRunning]);
 
-        return () => window.clearInterval(timer);
-    }, []);
+    useRealtimeMessage((msg) => {
+        if (msg.type === 'engine.status') {
+            if (typeof msg.payload.engine_running === 'boolean') {
+                setLiveEngine(msg.payload.engine_running);
+            }
+            if (typeof msg.payload.conflicts_count === 'number') {
+                setLiveConflicts(msg.payload.conflicts_count);
+            }
+            return;
+        }
+
+        if (msg.type === 'conflicts.changed') {
+            if (typeof msg.payload.total_conflicts === 'number') {
+                setLiveConflicts(msg.payload.total_conflicts);
+            }
+            return;
+        }
+
+        if (msg.type === 'folders.changed') {
+            const { action, folder, folder_id } = msg.payload;
+            if (action === 'upsert' && folder) {
+                setLiveFolders((prev) => {
+                    const exists = prev.some((item) => item.id === folder.id);
+                    const next = exists
+                        ? prev.map((item) => (item.id === folder.id ? folder : item))
+                        : [...prev, folder];
+                    return sortFolderCards(next);
+                });
+            } else if (action === 'remove') {
+                setLiveFolders((prev) => prev.filter((item) => item.id !== folder_id));
+                setLiveStats((prev) => {
+                    if (!prev) {
+                        return prev;
+                    }
+                    const nextSizes = { ...prev.sizes };
+                    delete nextSizes[String(folder_id)];
+                    const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                    return {
+                        ...prev,
+                        sizes: nextSizes,
+                        storage: { ...prev.storage, total_bytes: total },
+                    };
+                });
+            }
+            return;
+        }
+
+        if (msg.type === 'folder.entries' && typeof msg.payload.folder_bytes === 'number') {
+            const folderId = String(msg.payload.folder_id);
+            const nextBytes = msg.payload.folder_bytes;
+            setLiveStats((prev) => {
+                if (!prev) {
+                    return prev;
+                }
+                const nextSizes = { ...prev.sizes, [folderId]: nextBytes };
+                const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                return {
+                    ...prev,
+                    sizes: nextSizes,
+                    storage: { ...prev.storage, total_bytes: total },
+                };
+            });
+        }
+    });
+
+    useRealtimeRevoked((payload) => {
+        if (payload.scope === 'folder' && payload.folder_id !== undefined) {
+            const removedId = payload.folder_id;
+            setLiveFolders((prev) => prev.filter((item) => item.id !== removedId));
+            setLiveStats((prev) => {
+                if (!prev) {
+                    return prev;
+                }
+                const nextSizes = { ...prev.sizes };
+                delete nextSizes[String(removedId)];
+                const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                return {
+                    ...prev,
+                    sizes: nextSizes,
+                    storage: { ...prev.storage, total_bytes: total },
+                };
+            });
+        }
+    });
+
+    const storage = liveStats?.storage;
 
     return (
         <>
@@ -198,7 +278,7 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                 </Alert>
             )}
 
-            {folders.length === 0 ? (
+            {liveFolders.length === 0 ? (
                 <EmptyState icon={FolderPlusIcon} title="No folders yet">
                     Create one to start adding files.
                 </EmptyState>
@@ -215,8 +295,8 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                         </TableRow>
                     </TableHeader>
                     <TableBody>
-                        {folders.map((folder) => {
-                            const size = stats?.sizes[folder.id];
+                        {liveFolders.map((folder) => {
+                            const size = liveStats?.sizes[folder.id];
 
                             return (
                                 <TableRow key={folder.id} onClick={clickRowMain} interactive>

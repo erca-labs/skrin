@@ -153,6 +153,7 @@ func Destroy(r *web.Request) *web.Response {
 
 	svc := services.From(r)
 	svc.DisconnectAgentDevice(device.ID)
+	svc.PublishDeviceRemoved(device.UserID, device.ID, services.OriginFromRequest(r))
 	if device.EngineDeviceID != "" {
 		if !svc.Engine.Ping(r) {
 			svc.MarkSyncDirty()
