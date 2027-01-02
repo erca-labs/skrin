@@ -4,6 +4,7 @@ What's new in the Skrin server, the container image `ghcr.io/erca-labs/skrin`. T
 
 ## Unreleased
 
+- Paired Macs hear about new, shared, or removed folders right away instead of waiting up to a minute.
 - **Admin → Server** is easier to read: everything is in one narrow column, disks show how full they are, and unfinished uploads and the last sync problem show only when there are any.
 - Files that are still being copied from a device no longer show up as `.syncthing.….tmp` in a folder.
 

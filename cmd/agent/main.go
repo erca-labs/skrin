@@ -313,11 +313,14 @@ func cmdRun(args []string) error {
 	}
 	st := newLocalSyncthing(stHome, cfg.SyncthingURL, cfg.SyncthingKey)
 	reconcileNow := make(chan struct{}, 1)
-	st.StartSupervisor(ctx, *stBin, func(context.Context) {
+	triggerReconcile := func() {
 		select {
 		case reconcileNow <- struct{}{}:
 		default:
 		}
+	}
+	st.StartSupervisor(ctx, *stBin, func(context.Context) {
+		triggerReconcile()
 	})
 	defer st.Stop()
 
@@ -470,21 +473,22 @@ func cmdRun(args []string) error {
 		}
 	}()
 
-	ticker := time.NewTicker(60 * time.Second)
-	defer ticker.Stop()
+	// Watch server-side folder changes over SSE so updates arrive immediately.
+	serverEvents := newServerEventWatcher(a.credentials)
+	go serverEvents.Run(ctx, triggerReconcile)
 
-	for {
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-reconcileNow:
+	runReconcileLoop(
+		ctx,
+		reconcileNow,
+		serverEvents.Connected,
+		disconnectedCheckInterval,
+		connectedCheckInterval,
+		func() {
 			_ = a.check(ctx)
 			refreshProgress("")
-		case <-ticker.C:
-			_ = a.check(ctx)
-			refreshProgress("")
-		}
-	}
+		},
+	)
+	return nil
 }
 
 func mergeFolderPaths(existing, remote []folderMapping) []folderMapping {

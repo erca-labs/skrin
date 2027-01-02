@@ -158,6 +158,7 @@ func Callback(r *web.Request) *web.Response {
 	passkeys.MarkConfirmed(r)
 
 	if res.InviteFolderID != nil {
+		services.From(r).NotifyAgentUsers(res.User.ID)
 		return web.Redirect(fmt.Sprintf("/folders/%d", *res.InviteFolderID))
 	}
 

@@ -4,6 +4,8 @@ What's new in Skrin for Mac. The server has [its own versions and changelog](../
 
 ## Unreleased
 
+- Folders that are added, shared, changed, or removed on the server show up right away instead of waiting up to a minute.
+
 ## 0.3.10 (2027-01-02)
 
 - When files need attention, click the folder to see which ones, why, and what to do. **Try Again** checks them right away.

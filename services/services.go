@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
@@ -38,8 +39,11 @@ type Services struct {
 	UpdateChecks bool
 	// MacReleases is the address that publishes the Mac app, or empty.
 	MacReleases string
+	// AgentEventKeepAlive overrides the SSE keep-alive interval for /api/agent/events when positive.
+	AgentEventKeepAlive time.Duration
 
-	sync *syncReconcileState
+	sync   *syncReconcileState
+	agents *agentHub
 }
 
 func New(env *config.Env, _ *laravel.App) Services {
@@ -105,6 +109,7 @@ func New(env *config.Env, _ *laravel.App) Services {
 		UpdateChecks:    env.Bool("SKRIN_UPDATE_CHECKS", true),
 		MacReleases:     strings.TrimRight(env.String("SKRIN_MAC_RELEASES", ""), "/"),
 		sync:            &syncReconcileState{},
+		agents:          newAgentHub(),
 	}
 }
 

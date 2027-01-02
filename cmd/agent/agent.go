@@ -54,6 +54,12 @@ func (a *agent) folders() []folderMapping {
 	return append([]folderMapping(nil), a.cfg.Folders...)
 }
 
+func (a *agent) credentials() (string, string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.cfg.Server, a.cfg.DeviceToken
+}
+
 // check brings the configuration and Syncthing in line with the server, and
 // keeps the folder choices made while it waited for the reply.
 func (a *agent) check(ctx context.Context) error {

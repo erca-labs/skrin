@@ -197,6 +197,7 @@ func Block(r *web.Request) *web.Response {
 		return res
 	}
 	syncPeople(r)
+	services.From(r).DisconnectAgentUser(person.ID)
 
 	r.Session().Flash("notice", "Blocked "+person.Name+". They're signed out everywhere, their devices stopped syncing, and their links are paused.")
 
@@ -234,6 +235,7 @@ func Destroy(r *web.Request) *web.Response {
 		return res
 	}
 	syncPeople(r)
+	services.From(r).DisconnectAgentUser(person.ID)
 
 	r.Session().Flash("notice", "Removed "+person.Name+". You can undo this for 30 days.")
 
