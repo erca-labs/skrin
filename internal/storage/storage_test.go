@@ -88,12 +88,12 @@ func TestEnsureDirsAndIsHidden(t *testing.T) {
 		t.Fatalf("CreateSharedDir = (%q, %v)", shared, err)
 	}
 
-	for _, hidden := range []string{".stversions", ".stfolder", ".stignore", ".DS_Store", "Budget.sync-conflict-20261225-120000-ABCD.xlsx"} {
+	for _, hidden := range []string{".stversions", ".stfolder", ".stignore", ".DS_Store", "Budget.sync-conflict-20261225-120000-ABCD.xlsx", ".syncthing.Budget.xlsx.tmp"} {
 		if !storage.IsHidden(hidden) {
 			t.Errorf("expected %q to be hidden", hidden)
 		}
 	}
-	for _, visible := range []string{"Summer 2026", "Passport scan.pdf", "notes.txt"} {
+	for _, visible := range []string{"Summer 2026", "Passport scan.pdf", "notes.txt", "syncthing.Budget.xlsx.tmp", ".syncthing.md", "Budget.tmp"} {
 		if storage.IsHidden(visible) {
 			t.Errorf("expected %q to be visible", visible)
 		}

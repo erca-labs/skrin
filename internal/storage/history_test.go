@@ -118,6 +118,7 @@ func TestListAndResolveConflictsSafely(t *testing.T) {
 	mustWrite(t, filepath.Join(root, "Notes.txt"), "orig")
 	conflictName := "Notes.sync-conflict-20261225-120000-MACABC.txt"
 	mustWrite(t, filepath.Join(root, conflictName), "mac")
+	mustWrite(t, filepath.Join(root, ".syncthing."+conflictName+".tmp"), "m") // not here yet
 
 	conflicts, err := storage.ListConflicts(root)
 	if err != nil {
