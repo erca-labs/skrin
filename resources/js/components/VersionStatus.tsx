@@ -1,4 +1,5 @@
 import { AppTile } from '@/components/AppTile';
+import { StatusRow } from '@/components/StatusRows';
 import { Button } from '@/components/ui/button';
 import { formatDateTime } from '@/lib/format';
 
@@ -17,7 +18,7 @@ export function UpdateNotice({ version, update }: { version: string; update: Upd
     }
 
     return (
-        <section aria-labelledby="update-title" className="mb-3 flex items-center gap-3.5">
+        <section aria-labelledby="update-title" className="flex items-center gap-3.5">
             <AppTile className="size-12" />
             <div className="min-w-0 flex-1">
                 <h2 id="update-title">Skrin {update.latest} is available</h2>
@@ -47,14 +48,13 @@ function updateLine({ state, checked_at }: UpdateStatus) {
     }
 }
 
-/** Which version is running, in one quiet line at the end of the page. */
-export function VersionLine({ version, update }: { version: string; update: UpdateStatus }) {
+/** Which version is running, as the last of the facts about the server. */
+export function VersionRow({ version, update }: { version: string; update: UpdateStatus }) {
     const line = updateLine(update);
 
     return (
-        <p className="flex flex-wrap gap-x-3.5 text-sm text-muted-foreground">
-            <span>Version {version}</span>
-            {line && <span>{line}</span>}
-        </p>
+        <StatusRow label="Version" detail={line && <span>{line}</span>}>
+            {version}
+        </StatusRow>
     );
 }

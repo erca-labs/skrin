@@ -66,7 +66,7 @@ Tokens live in [resources/css/app.css](../resources/css/app.css) using CSS `ligh
 - **Breadcrumbs:** Interactive path trail above the title of a directory inside a folder; every level is clickable. The folder itself has none, since the sidebar shows where it is, and a phone has the way back in `PhoneBar`.
 
 ### Settings and status
-- `SettingsSection` is a row with a topic and what it's set to now, and opens in place. `StatusGroup` and `StatusRow` show facts about the server in columns, with the value at the right edge on a phone. Neither has lines on desktop, and both have the lists' hairlines on a phone.
+- `SettingsSection` is a row with a topic and what it's set to now, and opens in place. `StatusGroup` and `StatusRow` show facts about the server the same way: the name with more about it below, and how it is at the right edge. `DiskRow` adds a bar for how full a disk is. None has lines on desktop, and `SettingsSection` and `StatusRow` have the lists' hairlines on a phone. *Server* is `max-w-2xl` wide, so that the right edge stays close to the names. A fact with nothing to tell, such as no unfinished uploads, is left out.
 - Two pages that belong together, such as *Server* and *People*, switch with the same control as list and grid (`AdminHeader`).
 - `PasswordInput` has the button that shows the password inside the field, so that all fields in a form are equally wide.
 

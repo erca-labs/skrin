@@ -1,7 +1,8 @@
 import type { ReactNode } from 'react';
 
+import { DeviceIcon } from '@/components/DeviceIcon';
 import { StatusDot } from '@/components/StatusDot';
-import { AllWell, ProblemList, StatusGroup, StatusRow } from '@/components/StatusRows';
+import { AllWell, DiskRow, ProblemList, StatusGroup, StatusRow } from '@/components/StatusRows';
 import { formatBytes, formatDateTime, formatLastSeen } from '@/lib/format';
 
 interface Problem {
@@ -50,12 +51,6 @@ export interface ServerStatus {
     };
 }
 
-const connectionLabel = {
-    direct: 'Connected',
-    relay: 'Connected through a relay',
-    none: 'Not connected',
-} as const;
-
 const backupLabel: Record<ServerStatus['backup']['state'], string> = {
     ok: 'Passed its check',
     unchecked: 'Not checked yet',
@@ -70,16 +65,41 @@ function sinceLine(problem: Problem) {
     return problem.since ? `Since ${formatDateTime(problem.since)}` : undefined;
 }
 
+function foldersLine(failing: number | null) {
+    switch (failing) {
+        case null:
+            return undefined;
+        case 0:
+            return 'Every folder can sync';
+        case 1:
+            return "1 folder can't sync";
+        default:
+            return `${failing} folders can't sync`;
+    }
+}
+
 /** How the server is doing, with problems first. Its children go between those and the facts. */
-export function ServerHealth({ status, children }: { status: ServerStatus; children?: ReactNode }) {
+export function ServerHealth({
+    status,
+    version,
+    children,
+}: {
+    status: ServerStatus;
+    /** The VersionRow, last among the facts. */
+    version?: ReactNode;
+    children?: ReactNode;
+}) {
     const { problems, sync, disks, uploads, backup, devices } = status;
+    const checked = status.checked_at ? `Checked ${formatDateTime(status.checked_at)}` : undefined;
+    const folders = foldersLine(sync.folders_failing);
 
     return (
         <>
             {problems.length === 0 ? (
-                <AllWell>Everything is working.</AllWell>
+                <AllWell checked={checked}>Everything is working.</AllWell>
             ) : (
                 <ProblemList
+                    checked={checked}
                     problems={problems.map((problem) => ({
                         title: problem.title,
                         detail: problem.detail,
@@ -90,134 +110,110 @@ export function ServerHealth({ status, children }: { status: ServerStatus; child
 
             {children}
 
-            <div className="grid gap-8">
-                <StatusGroup title="Sync">
-                    <StatusRow
-                        label="Status"
-                        detail={sync.configured && sync.since ? `Since ${formatDateTime(sync.since)}` : undefined}
-                    >
-                        {!sync.configured ? (
-                            <span className="text-muted-foreground">Not set up on this server</span>
-                        ) : sync.running ? (
-                            <StatusDot state="synced" label="Running" className="text-foreground" />
-                        ) : (
-                            <StatusDot state="error" label="Not answering" />
-                        )}
-                    </StatusRow>
-                    {sync.configured && (
-                        <StatusRow label="Folders">
-                            {sync.folders_failing === null
-                                ? 'Not known while sync is down'
-                                : sync.folders_failing === 0
-                                  ? 'Every folder can sync'
-                                  : sync.folders_failing === 1
-                                    ? "1 folder can't sync"
-                                    : `${sync.folders_failing} folders can't sync`}
-                        </StatusRow>
-                    )}
-                    {sync.configured && (
-                        <StatusRow
-                            label="Last problem"
-                            detail={
-                                sync.last_problem
-                                    ? `Since ${formatDateTime(sync.last_problem.at)}, ${
-                                          sync.last_problem.solved_at
-                                              ? `solved ${formatDateTime(sync.last_problem.solved_at)}`
-                                              : 'not solved yet'
-                                      }`
-                                    : undefined
-                            }
-                        >
-                            {sync.last_problem ? sync.last_problem.title : 'None so far'}
-                        </StatusRow>
-                    )}
-                </StatusGroup>
-
+            {disks.length > 0 && (
                 <StatusGroup title="Storage">
                     {disks.map((disk) => (
-                        <StatusRow
-                            key={disk.label}
-                            label={disks.length === 1 ? 'Free space' : `Free space for ${disk.label.toLowerCase()}`}
-                        >
-                            {disk.free === null || disk.total === null ? (
-                                <span className="text-muted-foreground">Couldn't read the disk just now</span>
-                            ) : disk.low ? (
-                                <StatusDot
-                                    state="error"
-                                    label={`Only ${formatBytes(disk.free)} free of ${formatBytes(disk.total)}`}
-                                />
-                            ) : (
-                                <span className="tabular-nums">
-                                    {formatBytes(disk.free)} free of {formatBytes(disk.total)}
-                                </span>
-                            )}
-                        </StatusRow>
+                        <DiskRow key={disk.label} {...disk} />
                     ))}
-                    <StatusRow label="Unfinished uploads">
-                        {uploads === null ? (
-                            <span className="text-muted-foreground">Couldn't count them just now</span>
-                        ) : uploads.count === 0 ? (
-                            'None'
-                        ) : (
-                            <span className="tabular-nums">
-                                {uploads.count === 1 ? '1 upload' : `${uploads.count} uploads`},{' '}
-                                {formatBytes(uploads.bytes)} so far
-                            </span>
-                        )}
-                    </StatusRow>
+                </StatusGroup>
+            )}
+
+            <StatusGroup title="Status">
+                <StatusRow
+                    label="Sync"
+                    detail={
+                        sync.configured &&
+                        (folders || sync.since) && (
+                            <>
+                                {folders && <span>{folders}</span>}
+                                {sync.since && <span>Since {formatDateTime(sync.since)}</span>}
+                            </>
+                        )
+                    }
+                >
+                    {!sync.configured ? (
+                        'Not set up on this server'
+                    ) : sync.running ? (
+                        <StatusDot state="synced" label="Running" />
+                    ) : (
+                        <StatusDot state="error" label="Not answering" />
+                    )}
+                </StatusRow>
+                {sync.configured && sync.last_problem && (
                     <StatusRow
-                        label="Database backup"
+                        label="Last sync problem"
                         detail={
-                            backup.state === 'never'
-                                ? 'Skrin looks for .backups/skrin.sqlite in its state folder.'
-                                : backup.made_at
-                                  ? backupLabel[backup.state]
-                                  : undefined
+                            <>
+                                <span>Since {formatDateTime(sync.last_problem.at)}</span>
+                                <span>
+                                    {sync.last_problem.solved_at
+                                        ? `Solved ${formatDateTime(sync.last_problem.solved_at)}`
+                                        : 'Not solved yet'}
+                                </span>
+                            </>
                         }
                     >
-                        {backup.made_at ? (
-                            `Made ${formatDateTime(backup.made_at)}`
-                        ) : backup.state === 'missing' ? (
-                            <StatusDot state="error" label={backupLabel.missing} />
-                        ) : (
-                            backupLabel[backup.state]
-                        )}
+                        {sync.last_problem.title}
                     </StatusRow>
-                </StatusGroup>
-
-                <StatusGroup title="Devices">
-                    {devices.length === 0 ? (
-                        <p className="py-3 text-sm text-muted-foreground">
-                            No devices yet. Connect a Mac in Devices to see it here.
-                        </p>
+                )}
+                <StatusRow
+                    label="Database backup"
+                    detail={
+                        backup.state === 'never' ? (
+                            <span className="whitespace-normal!">
+                                Skrin looks for .backups/skrin.sqlite in its state folder.
+                            </span>
+                        ) : (
+                            backup.made_at && <span>{backupLabel[backup.state]}</span>
+                        )
+                    }
+                >
+                    {backup.made_at ? (
+                        formatDateTime(backup.made_at)
+                    ) : backup.state === 'missing' ? (
+                        <StatusDot state="error" label={backupLabel.missing} />
                     ) : (
-                        devices.map((device) => (
-                            <StatusRow
-                                key={device.id}
-                                label={device.name}
-                                detail={
-                                    <>
-                                        <span>{device.owner}</span>
-                                        {device.connection === 'none' && (
-                                            <span>{formatLastSeen(device.last_seen)}</span>
-                                        )}
-                                    </>
-                                }
-                            >
-                                <StatusDot
-                                    state={device.connection === 'none' ? 'offline' : 'synced'}
-                                    label={connectionLabel[device.connection]}
-                                    className="text-foreground"
-                                />
-                            </StatusRow>
-                        ))
+                        backupLabel[backup.state]
                     )}
-                </StatusGroup>
-            </div>
+                </StatusRow>
+                {uploads?.count !== 0 && (
+                    <StatusRow
+                        label="Unfinished uploads"
+                        detail={uploads && uploads.bytes > 0 && <span>{formatBytes(uploads.bytes)} so far</span>}
+                    >
+                        {uploads === null ? "Couldn't count them just now" : uploads.count}
+                    </StatusRow>
+                )}
+                {version}
+            </StatusGroup>
 
-            {status.checked_at && (
-                <p className="text-sm text-muted-foreground">Last full check {formatDateTime(status.checked_at)}</p>
-            )}
+            <StatusGroup title="Devices">
+                {devices.length === 0 ? (
+                    <p className="py-2 text-sm text-muted-foreground">
+                        No devices yet. Connect a Mac in Devices to see it here.
+                    </p>
+                ) : (
+                    devices.map((device) => (
+                        <StatusRow
+                            key={device.id}
+                            label={device.name}
+                            icon={<DeviceIcon on={device.connection !== 'none'} />}
+                            detail={
+                                <>
+                                    <span>{device.owner}</span>
+                                    {device.connection === 'relay' && <span>Through a relay</span>}
+                                    {device.connection === 'none' && <span>{formatLastSeen(device.last_seen)}</span>}
+                                </>
+                            }
+                        >
+                            <StatusDot
+                                state={device.connection === 'none' ? 'offline' : 'synced'}
+                                label={device.connection === 'none' ? 'Not connected' : 'Connected'}
+                            />
+                        </StatusRow>
+                    ))
+                )}
+            </StatusGroup>
         </>
     );
 }

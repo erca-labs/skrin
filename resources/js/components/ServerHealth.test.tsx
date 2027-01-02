@@ -27,9 +27,37 @@ test('says in one line that all is well', () => {
     render(<ServerHealth status={allWell} />);
     expect(screen.getByRole('status')).toHaveTextContent('Everything is working.');
     expect(screen.queryByText(/need attention|needs attention/)).not.toBeInTheDocument();
-    expect(screen.getByText('Connected through a relay')).toBeInTheDocument();
+    expect(screen.getByText('Connected')).toBeInTheDocument();
+    expect(screen.getByText('Through a relay')).toBeInTheDocument();
     expect(screen.getByText('Every folder can sync')).toBeInTheDocument();
     expect(screen.getByText('500 GB free of 1000 GB')).toBeInTheDocument();
+    expect(screen.getByText(/^Checked 27 Dec, /)).toBeInTheDocument();
+});
+
+test('leaves out what has nothing to tell', () => {
+    const { rerender } = render(<ServerHealth status={allWell} />);
+    expect(screen.queryByText('Unfinished uploads')).not.toBeInTheDocument();
+    expect(screen.queryByText('Last sync problem')).not.toBeInTheDocument();
+
+    rerender(
+        <ServerHealth
+            status={{
+                ...allWell,
+                uploads: { count: 2, bytes: 3 * 2 ** 20 },
+                sync: {
+                    ...allWell.sync,
+                    last_problem: {
+                        title: 'Sync stopped answering',
+                        at: '2026-12-20T08:00:00Z',
+                        solved_at: '2026-12-21T08:00:00Z',
+                    },
+                },
+            }}
+        />,
+    );
+    expect(screen.getByText('3.0 MB so far')).toBeInTheDocument();
+    expect(screen.getByText('Sync stopped answering')).toBeInTheDocument();
+    expect(screen.getByText(/^Solved 21 Dec, /)).toBeInTheDocument();
 });
 
 test('puts problems first', () => {
@@ -47,7 +75,7 @@ test('puts problems first', () => {
         />,
     );
     const heading = screen.getByRole('heading', { name: '2 things need attention' });
-    const sync = screen.getByRole('heading', { name: 'Sync' });
+    const sync = screen.getByRole('heading', { name: 'Status' });
     expect(heading.compareDocumentPosition(sync) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.queryByText('Everything is working.')).not.toBeInTheDocument();
     expect(screen.getByText('Not answering')).toBeInTheDocument();

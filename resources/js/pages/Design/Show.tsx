@@ -29,10 +29,10 @@ import { SessionList, type SignedInSession } from '@/components/SessionList';
 import { SettingsSection } from '@/components/SettingsSection';
 import { SortableHead } from '@/components/SortableHead';
 import { StatusDot } from '@/components/StatusDot';
-import { AllWell, ProblemList, StatusGroup, StatusRow } from '@/components/StatusRows';
+import { AllWell, DiskRow, ProblemList, StatusGroup, StatusRow } from '@/components/StatusRows';
 import { UploadButton } from '@/components/UploadButton';
 import { type UploadItem, UploadQueue } from '@/components/UploadQueue';
-import { UpdateNotice, VersionLine } from '@/components/VersionStatus';
+import { UpdateNotice, VersionRow } from '@/components/VersionStatus';
 import { Wordmark } from '@/components/Wordmark';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
@@ -661,7 +661,7 @@ export default function Show() {
             </Section>
 
             <Section title="Server status">
-                <AllWell>Everything is working.</AllWell>
+                <AllWell checked="Checked 27 Dec, 09:12">Everything is working.</AllWell>
                 <ProblemList
                     problems={[
                         {
@@ -681,16 +681,23 @@ export default function Show() {
                         checked_at: '2026-12-27T09:12:00',
                     }}
                 />
-                <VersionLine
-                    version="0.3.9"
-                    update={{ state: 'current', latest: '', url: '', checked_at: '2026-12-27T09:12:00' }}
-                />
-                <StatusGroup title="Sync">
-                    <StatusRow label="Status" detail="Since 27 Dec, 08:00">
-                        <StatusDot state="synced" label="Running" className="text-foreground" />
+                <StatusGroup title="Storage">
+                    <DiskRow label="Files" free={644 * 2 ** 30} total={1.8 * 2 ** 40} />
+                    <DiskRow label="Database" free={9 * 2 ** 30} total={455 * 2 ** 30} low />
+                </StatusGroup>
+                <StatusGroup title="Status">
+                    <StatusRow label="Sync" detail={<span>Every folder can sync</span>}>
+                        <StatusDot state="synced" label="Running" />
                     </StatusRow>
+                    <VersionRow
+                        version="0.3.9"
+                        update={{ state: 'current', latest: '', url: '', checked_at: '2026-12-27T09:12:00' }}
+                    />
+                </StatusGroup>
+                <StatusGroup title="Devices">
                     <StatusRow
                         label="Alex's MacBook"
+                        icon={<DeviceIcon />}
                         detail={
                             <>
                                 <span>Alex</span>
@@ -698,7 +705,7 @@ export default function Show() {
                             </>
                         }
                     >
-                        <StatusDot state="offline" label="Not connected" className="text-foreground" />
+                        <StatusDot state="offline" label="Not connected" />
                     </StatusRow>
                 </StatusGroup>
             </Section>
