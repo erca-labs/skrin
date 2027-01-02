@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -167,8 +168,8 @@ func TestServerEventWatcherPushesFolderChangesImmediately(t *testing.T) {
 	go func() {
 		defer close(loopDone)
 		// Huge fallback intervals so only SSE pushes can trigger checks.
-		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() {
-			_ = a.check(ctx)
+		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() error {
+			return a.check(ctx)
 		})
 	}()
 
@@ -270,7 +271,10 @@ func TestServerEventWatcherReconnectCatchesUpWithoutMissingChanges(t *testing.T)
 			flusher.Flush()
 			if n == 1 {
 				// Simulate a temporary disconnect / server restart.
-				<-dropFirst
+				select {
+				case <-dropFirst:
+				case <-r.Context().Done():
+				}
 				return
 			}
 			<-r.Context().Done()
@@ -302,8 +306,8 @@ func TestServerEventWatcherReconnectCatchesUpWithoutMissingChanges(t *testing.T)
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() {
-			_ = a.check(ctx)
+		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() error {
+			return a.check(ctx)
 		})
 	}()
 
@@ -341,6 +345,7 @@ func TestServerEventWatcherReconnectCatchesUpWithoutMissingChanges(t *testing.T)
 func TestServerEventWatcherBackoffAndHealthyReset(t *testing.T) {
 	var mu sync.Mutex
 	var attempts []time.Time
+	var closedAt time.Time
 	var mode atomic.Int32 // 0 = fail 503, 1 = healthy stream then close
 
 	releaseHealthy := make(chan struct{})
@@ -359,7 +364,13 @@ func TestServerEventWatcherBackoffAndHealthyReset(t *testing.T) {
 			w.Header().Set("Content-Type", "text/event-stream")
 			_, _ = fmt.Fprint(w, "event: connected\ndata: {}\n\n")
 			flusher.Flush()
-			<-releaseHealthy
+			select {
+			case <-releaseHealthy:
+			case <-r.Context().Done():
+			}
+			mu.Lock()
+			closedAt = time.Now()
+			mu.Unlock()
 			return
 		}
 		w.WriteHeader(http.StatusServiceUnavailable)
@@ -371,7 +382,7 @@ func TestServerEventWatcherBackoffAndHealthyReset(t *testing.T) {
 
 	watcher := newServerEventWatcher(func() (string, string) { return srv.URL, "tok" })
 	watcher.initialBackoff = 20 * time.Millisecond
-	watcher.maxBackoff = 160 * time.Millisecond
+	watcher.maxBackoff = 200 * time.Millisecond
 	watcher.healthyResetAfter = 40 * time.Millisecond
 
 	done := make(chan struct{})
@@ -380,7 +391,8 @@ func TestServerEventWatcherBackoffAndHealthyReset(t *testing.T) {
 		watcher.Run(ctx, nil)
 	}()
 
-	// Wait for 3 failed attempts -> delays should grow (~20ms, ~40ms).
+	// Wait for 3 failed attempts -> delays grow (~20ms, ~40ms, then ~80ms before #4;
+	// after #3 backoff is 160ms unless reset by the healthy session on #4).
 	waitFor(t, 2*time.Second, "3 failed attempts", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -393,7 +405,7 @@ func TestServerEventWatcherBackoffAndHealthyReset(t *testing.T) {
 	time.Sleep(55 * time.Millisecond)
 	close(releaseHealthy)
 
-	// After a healthy stream drops, backoff resets to initialBackoff (~20ms, not 80ms).
+	// After a healthy stream drops, backoff resets to initialBackoff (~20ms, not 160ms).
 	waitFor(t, 2*time.Second, "attempt 5 after reset", func() bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -410,6 +422,58 @@ func TestServerEventWatcherBackoffAndHealthyReset(t *testing.T) {
 	if gap2 < gap1 {
 		t.Fatalf("expected growing backoff: gap1=%s gap2=%s", gap1, gap2)
 	}
+	delayAfterHealthy := attempts[4].Sub(closedAt)
+	if delayAfterHealthy < watcher.initialBackoff/2 || delayAfterHealthy >= 100*time.Millisecond {
+		t.Fatalf("delay after healthy session = %s, want near initialBackoff (%s) and well under un-reset backoff (160ms)", delayAfterHealthy, watcher.initialBackoff)
+	}
+}
+
+func TestServerEventWatcherDoesNotHangOnStalledRejectedBody(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher := w.(http.Flusher)
+		switch attempts.Add(1) {
+		case 1:
+			// Proxy sends 503 headers and stalls the body indefinitely.
+			w.WriteHeader(http.StatusServiceUnavailable)
+			flusher.Flush()
+			<-r.Context().Done()
+		case 2:
+			// Proxy sends 200 HTML headers and stalls the body indefinitely.
+			w.Header().Set("Content-Type", "text/html")
+			w.WriteHeader(http.StatusOK)
+			flusher.Flush()
+			<-r.Context().Done()
+		default:
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprint(w, "event: connected\ndata: {}\n\n")
+			flusher.Flush()
+			<-r.Context().Done()
+		}
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	watcher := newServerEventWatcher(func() (string, string) { return srv.URL, "tok" })
+	watcher.initialBackoff = 10 * time.Millisecond
+	watcher.maxBackoff = 40 * time.Millisecond
+	watcher.idleTimeout = 2 * time.Second
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watcher.Run(ctx, nil)
+	}()
+
+	// Must reject both stalled bodies immediately and connect on attempt 3 well before idleTimeout.
+	waitFor(t, 500*time.Millisecond, "connected after stalled rejected bodies", func() bool {
+		return attempts.Load() >= 3 && watcher.Connected()
+	})
+
+	cancel()
+	<-done
 }
 
 func TestServerEventWatcherIdleDisconnectAndKeepAliveWithoutLeaks(t *testing.T) {
@@ -490,33 +554,76 @@ func TestReconcileLoopFallbackAndConnectedIntervals(t *testing.T) {
 
 	reconcileNow := make(chan struct{}, 1)
 	var connected atomic.Bool
+	var failNext atomic.Bool
 	var runs atomic.Int32
+	reconciled := make(chan int32, 32)
+	switchedToConnected := make(chan struct{})
 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconcileLoop(ctx, reconcileNow, connected.Load, 20*time.Millisecond, 120*time.Millisecond, func() {
-			runs.Add(1)
+		runReconcileLoop(ctx, reconcileNow, connected.Load, 25*time.Millisecond, 160*time.Millisecond, func() error {
+			n := runs.Add(1)
+			// Transition to connected inside the 2nd disconnected fallback check so
+			// no 3rd disconnected tick can race with the push-trigger phase.
+			if n == 2 {
+				connected.Store(true)
+				close(switchedToConnected)
+			}
+			var err error
+			if failNext.CompareAndSwap(true, false) {
+				err = errors.New("temporary status error")
+			}
+			reconciled <- n
+			return err
 		})
 	}()
 
-	// While disconnected, fallback ticks run every ~20ms.
-	waitFor(t, time.Second, "disconnected fallback checks", func() bool { return runs.Load() >= 2 })
+	// Phase 1: while disconnected, fallback ticks run every ~25ms.
+	select {
+	case <-switchedToConnected:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for 2 disconnected fallback checks")
+	}
+	<-reconciled // run 1
+	<-reconciled // run 2
 
-	// Switch to connected: immediate push still triggers reconcileNow right away,
-	// while quiet periods wait for connectedEvery (~120ms) instead of every 20ms.
-	connected.Store(true)
+	// Phase 2: connected push trigger runs immediately, and quiet periods wait for connectedEvery (~160ms).
 	reconcileNow <- struct{}{}
-	waitFor(t, time.Second, "push trigger", func() bool { return runs.Load() >= 3 })
+	var afterPush int32
+	select {
+	case afterPush = <-reconciled:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for pushed reconciliation")
+	}
+	pushFinished := time.Now()
 
-	beforeQuiet := runs.Load()
-	time.Sleep(70 * time.Millisecond)
-	if got := runs.Load(); got != beforeQuiet {
-		t.Fatalf("expected no fallback checks during connected quiet period: before=%d after=%d", beforeQuiet, got)
+	select {
+	case extra := <-reconciled:
+		t.Fatalf("unexpected fallback check %d during connected quiet period (after push %d)", extra, afterPush)
+	case <-time.After(80 * time.Millisecond):
 	}
 
-	// After connectedEvery elapses, safety-net check runs.
-	waitFor(t, time.Second, "connected safety-net check", func() bool { return runs.Load() > beforeQuiet })
+	// Phase 3: after connectedEvery (~160ms) elapses, safety-net check runs.
+	// Make that check fail to verify Phase 4 retries on disconnectedEvery (~25ms).
+	failNext.Store(true)
+	select {
+	case <-reconciled:
+	case <-time.After(time.Second):
+		t.Fatal("timed out waiting for connected safety-net check")
+	}
+	failedAt := time.Now()
+	if elapsed := failedAt.Sub(pushFinished); elapsed < 120*time.Millisecond {
+		t.Fatalf("connected safety-net check ran too early: %s", elapsed)
+	}
+
+	// Phase 4: after a failed check while connected, retry happens on disconnectedEvery (~25ms),
+	// not connectedEvery (~160ms).
+	select {
+	case <-reconciled:
+	case <-time.After(100 * time.Millisecond):
+		t.Fatal("failed check while connected did not retry on the shorter interval")
+	}
 
 	cancel()
 	<-done
@@ -565,7 +672,11 @@ func TestPushedEventPreservesConcurrentLocalFolderActions(t *testing.T) {
 			if statusCalls.Add(1) == 2 {
 				// Hold the pushed check's status reply while createFolder runs.
 				close(waiting)
-				<-release
+				select {
+				case <-release:
+				case <-r.Context().Done():
+					return
+				}
 			}
 			_, _ = w.Write(reply)
 		case r.Method == http.MethodPost && r.URL.Path == "/api/agent/folders":
@@ -638,8 +749,8 @@ func TestPushedEventPreservesConcurrentLocalFolderActions(t *testing.T) {
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() {
-			_ = a.check(ctx)
+		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() error {
+			return a.check(ctx)
 		})
 	}()
 
@@ -648,7 +759,11 @@ func TestPushedEventPreservesConcurrentLocalFolderActions(t *testing.T) {
 
 	// Push an event -> triggers status call #2 which pauses mid-flight with the stale folder list.
 	pushCh <- "folders-changed"
-	<-waiting
+	select {
+	case <-waiting:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pushed status check")
+	}
 
 	// Concurrently create a local folder while the pushed check is mid-flight.
 	if err := a.createFolder(ctx, "Created", "personal", added); err != nil {

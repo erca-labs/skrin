@@ -483,9 +483,10 @@ func cmdRun(args []string) error {
 		serverEvents.Connected,
 		disconnectedCheckInterval,
 		connectedCheckInterval,
-		func() {
-			_ = a.check(ctx)
+		func() error {
+			err := a.check(ctx)
 			refreshProgress("")
+			return err
 		},
 	)
 	return nil

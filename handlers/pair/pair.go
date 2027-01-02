@@ -240,6 +240,13 @@ func Events(r *web.Request) *web.Response {
 			sub := svc.SubscribeAgent(user.ID, device.ID, device.TokenHash)
 			defer sub.Close()
 
+			// Revalidate after subscribing so a device deletion, re-pair, or
+			// account block that raced between auth and subscription cannot
+			// leave a revoked stream open.
+			if currentDevice, currentUser, stillValid, _ := authenticateDevice(r); !stillValid || currentDevice.ID != device.ID || currentUser.ID != user.ID {
+				return nil
+			}
+
 			if err := send(web.Event{Name: "connected", Data: "{}"}); err != nil {
 				return err
 			}

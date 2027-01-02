@@ -5,7 +5,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"sync/atomic"
@@ -120,11 +119,9 @@ func (w *serverEventWatcher) streamOnce(ctx context.Context, onChange func()) (t
 	defer func() { _ = res.Body.Close() }()
 
 	if res.StatusCode != http.StatusOK {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 		return time.Time{}, fmt.Errorf("event stream returned %d", res.StatusCode)
 	}
 	if ct := strings.ToLower(res.Header.Get("Content-Type")); !strings.HasPrefix(ct, "text/event-stream") {
-		_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 4096))
 		return time.Time{}, fmt.Errorf("unexpected event stream content-type %q", res.Header.Get("Content-Type"))
 	}
 
@@ -197,33 +194,53 @@ func (w *serverEventWatcher) streamOnce(ctx context.Context, onChange func()) (t
 
 // runReconcileLoop runs reconcile immediately whenever reconcileNow fires,
 // and periodically as a fallback: every disconnectedEvery while the server
-// event stream is down, and every connectedEvery while it is connected (to
-// keep device presence heartbeats fresh and catch any out-of-band changes).
+// event stream is down or after a failed check, and every connectedEvery while
+// the stream is connected and the last check succeeded (to keep device
+// presence heartbeats fresh and catch any out-of-band changes).
 func runReconcileLoop(
 	ctx context.Context,
 	reconcileNow <-chan struct{},
 	streamConnected func() bool,
 	disconnectedEvery time.Duration,
 	connectedEvery time.Duration,
-	reconcile func(),
+	reconcile func() error,
 ) {
-	ticker := time.NewTicker(disconnectedEvery)
-	defer ticker.Stop()
+	nextDelay := func(lastCheck time.Time, lastOK bool) time.Duration {
+		if !lastOK || streamConnected == nil || !streamConnected() {
+			return disconnectedEvery
+		}
+		remaining := connectedEvery - time.Since(lastCheck)
+		if remaining <= 0 {
+			return disconnectedEvery
+		}
+		return min(remaining, disconnectedEvery)
+	}
 
 	lastCheck := time.Now()
+	lastOK := true
+	timer := time.NewTimer(nextDelay(lastCheck, lastOK))
+	defer timer.Stop()
+
+	runCheck := func() {
+		err := reconcile()
+		lastCheck = time.Now()
+		lastOK = err == nil
+		timer.Reset(nextDelay(lastCheck, lastOK))
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-reconcileNow:
-			reconcile()
-			lastCheck = time.Now()
-		case <-ticker.C:
-			if streamConnected != nil && streamConnected() && time.Since(lastCheck) < connectedEvery {
+			timer.Stop()
+			runCheck()
+		case <-timer.C:
+			if lastOK && streamConnected != nil && streamConnected() && time.Since(lastCheck) < connectedEvery {
+				timer.Reset(nextDelay(lastCheck, lastOK))
 				continue
 			}
-			reconcile()
-			lastCheck = time.Now()
+			runCheck()
 		}
 	}
 }
