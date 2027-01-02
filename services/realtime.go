@@ -48,12 +48,17 @@ func OriginFromRequest(r *web.Request) string {
 }
 
 // FolderAudienceWithGen captures the hub's revocation generation before querying
-// folder membership so concurrent revocations cannot be undone by stale snapshots.
+// folder membership and verifying the folder is not trashed, so concurrent
+// revocations or folder deletions cannot leak events via stale snapshots.
 func (s *Services) FolderAudienceWithGen(ctx context.Context, folder models.Folder) (viewers []int64, editors []int64, gen uint64) {
 	if s != nil && s.Realtime != nil {
 		gen = s.Realtime.AudienceGen()
 	}
-	viewers, editors = s.FolderAudience(ctx, folder)
+	fresh, err := model.Query[models.Folder]().Find(ctx, folder.ID)
+	if err != nil || fresh.DeletedAt != nil {
+		return nil, nil, gen
+	}
+	viewers, editors = s.FolderAudience(ctx, fresh)
 	return viewers, editors, gen
 }
 
@@ -231,6 +236,9 @@ func (s *Services) PublishFolderFilesChanged(
 	}
 
 	viewers, _, audienceGen := s.FolderAudienceWithGen(ctx, folder)
+	if len(viewers) == 0 {
+		return
+	}
 	s.Realtime.PublishFolderEntriesWithGen(viewers, audienceGen, origin, realtime.FolderEntriesPayload{
 		FolderID:       folder.ID,
 		FolderName:     folder.Name,
@@ -376,6 +384,12 @@ func (s *Services) PublishFolderMemberChanged(ctx context.Context, folder models
 	if s == nil || s.Realtime == nil {
 		return
 	}
+	// If demoted from editor to viewer, invalidate editor-only retained/in-flight events
+	// and revoke any active drop links created by this user before publishing the viewer card.
+	if role != models.MemberRoleEditor {
+		s.Realtime.DemoteFolderMember(folder.ID, targetUserID)
+		s.revokeSharesForMaker(ctx, folder.ID, targetUserID, models.ShareModeDrop, realtime.ReasonShareUnavailable)
+	}
 	card, ok := s.folderCardForUser(ctx, targetUserID, folder)
 	if !ok {
 		card = realtime.FolderCardPayload{
@@ -395,10 +409,6 @@ func (s *Services) PublishFolderMemberChanged(ctx context.Context, folder models
 			FolderName: folder.Name,
 		},
 	})
-	// If demoted from editor to viewer, revoke any active drop links created by this user on this folder.
-	if role != models.MemberRoleEditor {
-		s.revokeSharesForMaker(ctx, folder.ID, targetUserID, models.ShareModeDrop, realtime.ReasonShareUnavailable)
-	}
 	s.NotifyAgentUsers(targetUserID)
 }
 
@@ -491,7 +501,7 @@ func (s *Services) PublishTrashItemAdded(ctx context.Context, folder models.Fold
 		return
 	}
 	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
-	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
+	s.Realtime.PublishToEditorsForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
@@ -516,7 +526,7 @@ func (s *Services) PublishTrashItemRemoved(ctx context.Context, folder models.Fo
 		return
 	}
 	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
-	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
+	s.Realtime.PublishToEditorsForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
@@ -532,7 +542,7 @@ func (s *Services) PublishSyncedTrashRemoved(ctx context.Context, folder models.
 		return
 	}
 	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
-	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
+	s.Realtime.PublishToEditorsForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
@@ -585,7 +595,7 @@ func (s *Services) PublishVersionsAndSyncedTrash(ctx context.Context, folder mod
 		})
 	}
 	folderID := folder.ID
-	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
+	s.Realtime.PublishToEditorsForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeTrashChanged,
 		Origin: origin,
 		Payload: realtime.TrashChangedPayload{
@@ -607,7 +617,7 @@ func (s *Services) PublishVersionsAndSyncedTrash(ctx context.Context, folder mod
 			SavedAt:      e.SavedAt.UTC().Format("2006-01-02T15:04:05Z"),
 		})
 	}
-	s.Realtime.PublishToUsersForFolder(editors, folder.ID, audienceGen, realtime.Message{
+	s.Realtime.PublishToEditorsForFolder(editors, folder.ID, audienceGen, realtime.Message{
 		Type:   realtime.TypeHistoryChanged,
 		Origin: origin,
 		Payload: realtime.HistoryChangedPayload{
@@ -655,7 +665,7 @@ func (s *Services) PublishConflictsChanged(ctx context.Context, folder models.Fo
 	_, editors, audienceGen := s.FolderAudienceWithGen(ctx, folder)
 	for _, uid := range editors {
 		total := s.countUserConflicts(ctx, uid)
-		s.Realtime.PublishToUsersForFolder([]int64{uid}, folder.ID, audienceGen, realtime.Message{
+		s.Realtime.PublishToEditorsForFolder([]int64{uid}, folder.ID, audienceGen, realtime.Message{
 			Type:   realtime.TypeConflictsChanged,
 			Origin: origin,
 			Payload: realtime.ConflictsChangedPayload{
@@ -846,9 +856,7 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 		if !engineUp {
 			s.engineWatcher.cursor = 0
 			s.engineWatcher.anchored = false
-			if s.engineWatcher.everAnchored {
-				s.engineWatcher.needsRecoveryResync = true
-			}
+			s.engineWatcher.needsRecoveryResync = true
 		}
 		s.Realtime.PublishToAllUsers(realtime.Message{
 			Type: realtime.TypeEngineStatus,
@@ -873,9 +881,7 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 		// subscription-local event IDs cannot stall subsequent polls.
 		s.engineWatcher.cursor = 0
 		s.engineWatcher.anchored = false
-		if s.engineWatcher.everAnchored {
-			s.engineWatcher.needsRecoveryResync = true
-		}
+		s.engineWatcher.needsRecoveryResync = true
 		return err
 	}
 
@@ -889,6 +895,9 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 	s.engineWatcher.everAnchored = true
 	if isAnchor && s.engineWatcher.needsRecoveryResync {
 		s.engineWatcher.needsRecoveryResync = false
+		if s.Box != nil {
+			s.Box.InvalidateAllStats()
+		}
 		s.Realtime.RequestResyncAll()
 	}
 	return nil

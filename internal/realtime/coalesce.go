@@ -62,7 +62,7 @@ func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen
 	}
 
 	if checkGen {
-		cleanUsers = h.filterActiveUsersLocked(cleanUsers, payload.FolderID, audienceGen)
+		cleanUsers = h.filterActiveUsersLocked(cleanUsers, payload.FolderID, audienceGen, false)
 		if len(cleanUsers) == 0 {
 			return
 		}
@@ -82,7 +82,7 @@ func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen
 			Type:    TypeFolderEntries,
 			Origin:  origin,
 			Payload: pending.payload,
-		}, payload.FolderID, 0, false)
+		}, payload.FolderID, 0, false, false)
 		exists = false
 	}
 	if !exists {
@@ -108,7 +108,7 @@ func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen
 			Type:    TypeFolderEntries,
 			Origin:  origin,
 			Payload: pending.payload,
-		}, payload.FolderID, 0, false)
+		}, payload.FolderID, 0, false, false)
 		return
 	}
 	if remaining := h.maxCoalesceWait - elapsed; remaining < delay {
@@ -148,7 +148,7 @@ func (h *Hub) flushOtherFolderOriginsLocked(folderID int64, keepOrigin string) {
 			Type:    TypeFolderEntries,
 			Origin:  it.key.origin,
 			Payload: it.pending.payload,
-		}, folderID, 0, false)
+		}, folderID, 0, false, false)
 	}
 }
 
@@ -167,7 +167,7 @@ func (h *Hub) flushFolderDelta(key folderCoalesceKey, token uint64) {
 		Type:    TypeFolderEntries,
 		Origin:  key.origin,
 		Payload: pending.payload,
-	}, key.folderID, 0, false)
+	}, key.folderID, 0, false, false)
 }
 
 // PublishShareEntries coalesces rapid public-share entry deltas per (shareID, origin) before broadcasting.

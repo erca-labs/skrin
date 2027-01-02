@@ -64,7 +64,14 @@ import { downloadSelection } from '@/lib/downloadSelection';
 import { formatBytes, formatUpdated } from '@/lib/format';
 import { useMediaQuery } from '@/lib/mediaQuery';
 import { useCloseOnBack } from '@/lib/navigation';
-import { type FolderEntriesPayload, type RenameDelta, useRealtimeMessage, useRealtimeRevoked } from '@/lib/realtime';
+import {
+    appRealtime,
+    type FolderEntriesPayload,
+    type RealtimeCursor,
+    type RenameDelta,
+    useRealtimeMessage,
+    useRealtimeRevoked,
+} from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
 import { useSelection } from '@/lib/selection';
 import { savedSorting, saveSorting, sortItems, type Sorting } from '@/lib/sorting';
@@ -129,6 +136,7 @@ interface Props {
     allUsers?: UserOption[] | null;
     pendingInvites?: PendingInviteItem[] | null;
     inviteUrl?: string;
+    realtime?: RealtimeCursor;
 }
 
 /** What the server flashes after moving or trashing several items, or says when it sent no download. */
@@ -170,6 +178,15 @@ function isPathOrAncestorRemoved(targetPath: string, removed: string[]): boolean
     return removed.some((p) => targetPath === p || targetPath.startsWith(`${p}/`));
 }
 
+function sortEntriesByName(items: Entry[]): Entry[] {
+    return items.sort((a, b) => {
+        if (a.kind !== b.kind) {
+            return a.kind === 'dir' ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
+    });
+}
+
 function applyEntriesDelta(current: Entry[], currentPath: string, payload: FolderEntriesPayload): Entry[] {
     const upserts = (payload.upserts ?? []).filter((entry) => parentDir(entry.path) === currentPath);
     const removed = (payload.removed ?? []).filter((p) => parentDir(p) === currentPath);
@@ -182,7 +199,7 @@ function applyEntriesDelta(current: Entry[], currentPath: string, payload: Folde
     for (const entry of upserts) {
         byPath.set(entry.path, entry);
     }
-    return Array.from(byPath.values());
+    return sortEntriesByName(Array.from(byPath.values()));
 }
 
 function applySizesDelta(
@@ -324,6 +341,7 @@ export default function Folder({
     allUsers = null,
     pendingInvites = null,
     inviteUrl,
+    realtime,
 }: Props) {
     const [liveRole, setLiveRole] = useState(role);
     const [liveEntries, setLiveEntries] = useState(entries);
@@ -331,7 +349,7 @@ export default function Folder({
     const [previewNotice, setPreviewNotice] = useState<string | null>(null);
     const [previewRevision, setPreviewRevision] = useState(0);
     const reloadingRef = useRef(false);
-    const pendingDeltasRef = useRef<FolderEntriesPayload[]>([]);
+    const pendingDeltasRef = useRef<{ seq?: number; payload: FolderEntriesPayload }[]>([]);
     const canEdit = liveRole === 'editor';
     const [view, setView] = useState<ViewMode>(savedView);
     const [sorting, setSorting] = useState<Sorting>(savedSorting);
@@ -382,18 +400,50 @@ export default function Folder({
     useEffect(() => {
         let nextEntries = entries;
         let nextSizes = sizes;
+        let nextRole: 'viewer' | 'editor' | null = null;
+        const appliedSeqs = new Set<number>();
+
+        const missed = appRealtime.getMissedMessages(realtime);
+        if (missed.needsResync) {
+            router.reload({ only: ['entries', 'sizes'] });
+        } else {
+            for (const msg of missed.messages) {
+                if (msg.type === 'folder.entries' && msg.payload.folder_id === folder.id) {
+                    nextEntries = applyEntriesDelta(nextEntries, currentPath, msg.payload);
+                    nextSizes = applySizesDelta(nextSizes, currentPath, msg.payload);
+                    if (typeof msg.seq === 'number') {
+                        appliedSeqs.add(msg.seq);
+                    }
+                } else if (
+                    msg.type === 'folders.changed' &&
+                    msg.payload.folder_id === folder.id &&
+                    msg.payload.action === 'upsert' &&
+                    msg.payload.folder
+                ) {
+                    nextRole = msg.payload.folder.role;
+                }
+            }
+        }
+
         if (pendingDeltasRef.current.length > 0) {
-            for (const delta of pendingDeltasRef.current) {
-                if (delta.folder_id === folder.id) {
-                    nextEntries = applyEntriesDelta(nextEntries, currentPath, delta);
-                    nextSizes = applySizesDelta(nextSizes, currentPath, delta);
+            for (const item of pendingDeltasRef.current) {
+                if (item.seq !== undefined && appliedSeqs.has(item.seq)) {
+                    continue;
+                }
+                if (item.payload.folder_id === folder.id) {
+                    nextEntries = applyEntriesDelta(nextEntries, currentPath, item.payload);
+                    nextSizes = applySizesDelta(nextSizes, currentPath, item.payload);
                 }
             }
             pendingDeltasRef.current = [];
         }
+
         setLiveEntries(nextEntries);
         setLiveSizes(nextSizes);
-    }, [entries, sizes, folder.id, currentPath]);
+        if (nextRole !== null) {
+            setLiveRole(nextRole);
+        }
+    }, [entries, sizes, folder.id, currentPath, realtime]);
 
     useEffect(() => {
         if (typeof router.on !== 'function') {
@@ -428,7 +478,7 @@ export default function Folder({
         }
 
         if (reloadingRef.current) {
-            pendingDeltasRef.current.push(msg.payload);
+            pendingDeltasRef.current.push({ seq: msg.seq, payload: msg.payload });
         }
 
         const { upserts = [], removed = [], renames = [] } = msg.payload;

@@ -263,6 +263,7 @@ const DEFAULT_INITIAL_BACKOFF_MS = 1_000;
 const DEFAULT_MAX_BACKOFF_MS = 30_000;
 const DEFAULT_HEARTBEAT_MS = 25_000;
 const DEFAULT_PONG_TIMEOUT_MS = 10_000;
+const MAX_RECENT_MESSAGES = 64;
 
 function buildWebSocketUrl(path: string, lastSeq: number, lastServerId: string | null): string {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
@@ -291,6 +292,8 @@ export class RealtimeClient {
     private lastSeq = 0;
     private lastServerId: string | null = null;
     private lastActivityAt = 0;
+    private recentMessages: RealtimeMessage[] = [];
+    private droppedUpToSeq = 0;
 
     private reconnectTimer: number | undefined;
     private heartbeatTimer: number | undefined;
@@ -319,10 +322,33 @@ export class RealtimeClient {
         this.lastServerId = cursor.server_id;
     }
 
-    /** Clears the remembered server cursor (e.g. on sign-out). */
+    /** Clears the remembered server cursor and buffered messages (e.g. on sign-out). */
     resetCursor(): void {
         this.lastSeq = 0;
         this.lastServerId = null;
+        this.recentMessages = [];
+        this.droppedUpToSeq = 0;
+    }
+
+    /** Returns domain messages already consumed on this open socket after a page's snapshot cursor,
+     * or needsResync=true if the server restarted or the client buffer has already rolled past cursor.seq. */
+    getMissedMessages(cursor?: RealtimeCursor): { messages: RealtimeMessage[]; needsResync: boolean } {
+        if (!cursor || !cursor.server_id || this.lastServerId === null) {
+            return { messages: [], needsResync: false };
+        }
+        if (cursor.server_id !== this.lastServerId) {
+            return { messages: [], needsResync: true };
+        }
+        if (cursor.seq >= this.lastSeq) {
+            return { messages: [], needsResync: false };
+        }
+        if (cursor.seq < this.droppedUpToSeq) {
+            return { messages: [], needsResync: true };
+        }
+        return {
+            messages: this.recentMessages.filter((m) => typeof m.seq === 'number' && m.seq > cursor.seq),
+            needsResync: false,
+        };
     }
 
     start(): void {
@@ -471,10 +497,14 @@ export class RealtimeClient {
             const restarted = prevServer !== null && msg.server_id !== undefined && prevServer !== msg.server_id;
             if (restarted) {
                 this.lastSeq = typeof msg.seq === 'number' ? msg.seq : 0;
+                this.recentMessages = [];
+                this.droppedUpToSeq = this.lastSeq;
             } else if (typeof msg.seq === 'number' && msg.seq > this.lastSeq) {
                 this.lastSeq = msg.seq;
             }
             if (msg.payload?.resync || restarted) {
+                this.recentMessages = [];
+                this.droppedUpToSeq = this.lastSeq;
                 this.emitResync(restarted ? 'server_restarted' : 'gap');
             }
             return;
@@ -488,6 +518,8 @@ export class RealtimeClient {
             if (msg.server_id) {
                 this.lastServerId = msg.server_id;
             }
+            this.recentMessages = [];
+            this.droppedUpToSeq = this.lastSeq;
             this.emitResync(msg.payload?.reason ?? 'gap');
             return;
         }
@@ -500,6 +532,16 @@ export class RealtimeClient {
                 listener(msg.payload);
             }
             return;
+        }
+
+        if (typeof msg.seq === 'number' && msg.seq > 0) {
+            this.recentMessages.push(msg);
+            if (this.recentMessages.length > MAX_RECENT_MESSAGES) {
+                const dropped = this.recentMessages.shift();
+                if (dropped && typeof dropped.seq === 'number' && dropped.seq > this.droppedUpToSeq) {
+                    this.droppedUpToSeq = dropped.seq;
+                }
+            }
         }
 
         for (const listener of this.messageListeners) {

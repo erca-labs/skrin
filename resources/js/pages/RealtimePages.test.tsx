@@ -490,3 +490,212 @@ test('ShareView closes open preview with notice when resync snapshot omits the f
 
     vi.unstubAllGlobals();
 });
+
+test('Folder maintains name sort order on live upsert and reconciles updates consumed during navigation', () => {
+    appRealtime.resetCursor();
+    appRealtime.seedCursor({ seq: 10, server_id: 'srv-nav' });
+
+    // Event 11 arrives on the open socket BEFORE Folder mounts with snapshot cursor 10.
+    act(() => {
+        appRealtime.dispatchForTesting({
+            type: 'folder.entries',
+            seq: 11,
+            payload: {
+                folder_id: 5,
+                folder_name: 'Docs',
+                upserts: [
+                    {
+                        name: 'alpha.txt',
+                        path: 'alpha.txt',
+                        kind: 'file',
+                        size: 50,
+                        modified_at: '2026-12-26T10:00:00Z',
+                        preview_kind: 'text',
+                    },
+                ],
+            },
+        });
+    });
+
+    render(
+        <Folder
+            user={baseUser}
+            folder={{ id: 5, name: 'Docs', kind: 'personal' }}
+            role="editor"
+            currentPath=""
+            breadcrumbs={[]}
+            realtime={{ seq: 10, server_id: 'srv-nav' }}
+            entries={[
+                {
+                    name: 'bravo.txt',
+                    path: 'bravo.txt',
+                    kind: 'file',
+                    size: 100,
+                    modified_at: '2026-12-20T10:00:00Z',
+                    preview_kind: 'text',
+                },
+                {
+                    name: 'charlie.txt',
+                    path: 'charlie.txt',
+                    kind: 'file',
+                    size: 120,
+                    modified_at: '2026-12-21T10:00:00Z',
+                    preview_kind: 'text',
+                },
+            ]}
+            sizes={{ total: 220, dirs: {} }}
+        />,
+    );
+
+    const rows = screen
+        .getAllByRole('row')
+        .slice(1)
+        .map((r) => r.textContent);
+    expect(rows[0]).toContain('alpha.txt');
+    expect(rows[1]).toContain('bravo.txt');
+    expect(rows[2]).toContain('charlie.txt');
+
+    appRealtime.resetCursor();
+});
+
+test('ShareView keeps closed preview closed and preserves live entry when resync completes', () => {
+    class StubWS {
+        readyState = 1;
+        send = vi.fn();
+        close = vi.fn();
+    }
+    vi.stubGlobal('WebSocket', StubWS);
+
+    let capturedOnSuccess: ((page: { props: Record<string, unknown> }) => void) | undefined;
+    vi.spyOn(router, 'reload').mockImplementation((opts?: Record<string, unknown>) => {
+        capturedOnSuccess = opts?.onSuccess as typeof capturedOnSuccess;
+        return undefined as never;
+    });
+
+    const initialEntries = [
+        {
+            name: 'sunset.jpg',
+            path: 'sunset.jpg',
+            kind: 'file' as const,
+            size: 4000,
+            modified_at: '2026-12-25T10:00:00Z',
+            preview_kind: 'image' as const,
+        },
+    ];
+
+    render(
+        <ShareView
+            slug="keep-closed-slug"
+            name="Trip"
+            kind="dir"
+            size={0}
+            previewKind=""
+            expiresAt=""
+            entries={initialEntries}
+        />,
+    );
+
+    // Open preview, start resync, close preview, receive live entry before reload completes.
+    fireEvent.click(screen.getByText('sunset.jpg'));
+    expect(screen.getByRole('dialog', { name: 'sunset.jpg' })).toBeInTheDocument();
+
+    const shareClient = getShareRealtimeClientForTesting('keep-closed-slug');
+    act(() => {
+        shareClient?.dispatchForTesting({ type: 'resync', payload: { reason: 'gap' } });
+    });
+
+    // User closes preview while reload is in flight.
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+
+    // Live file arrives during the in-flight reload.
+    act(() => {
+        shareClient?.dispatchForTesting({
+            type: 'share.entries',
+            seq: 2,
+            payload: {
+                kind: 'dir',
+                upserts: [
+                    {
+                        name: 'new.jpg',
+                        path: 'new.jpg',
+                        kind: 'file',
+                        size: 2000,
+                        modified_at: '2026-12-26T10:00:00Z',
+                        preview_kind: 'image',
+                    },
+                ],
+            },
+        });
+    });
+
+    // Older reload snapshot completes with only sunset.jpg.
+    act(() => {
+        capturedOnSuccess?.({ props: { entries: initialEntries, size: 0 } });
+    });
+
+    // Preview must STAY closed and new.jpg must STAY visible!
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByText('new.jpg')).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+});
+
+test('ShareDrop preserves newer live quota received during an in-flight quota reload', () => {
+    class StubWS {
+        readyState = 1;
+        send = vi.fn();
+        close = vi.fn();
+    }
+    vi.stubGlobal('WebSocket', StubWS);
+
+    let capturedOnSuccess: ((page: { props: Record<string, unknown> }) => void) | undefined;
+    vi.spyOn(router, 'reload').mockImplementation((opts?: Record<string, unknown>) => {
+        capturedOnSuccess = opts?.onSuccess as typeof capturedOnSuccess;
+        return undefined as never;
+    });
+
+    const { rerender } = render(
+        <ShareDrop
+            slug="drop-reload-slug"
+            name="Guest photos"
+            expiresAt=""
+            maxBytes={10_000}
+            uploadedBytes={0}
+            remainingBytes={10_000}
+        />,
+    );
+
+    const dropClient = getShareRealtimeClientForTesting('drop-reload-slug');
+    act(() => {
+        dropClient?.dispatchForTesting({ type: 'resync', payload: { reason: 'gap' } });
+    });
+
+    // Newer live quota arrives during reload.
+    act(() => {
+        dropClient?.dispatchForTesting({
+            type: 'share.drop',
+            seq: 5,
+            payload: { max_bytes: 10_000, uploaded_bytes: 4_000, remaining_bytes: 6_000 },
+        });
+    });
+
+    // Older reload snapshot arrives with 10_000 remaining.
+    act(() => {
+        capturedOnSuccess?.({ props: { maxBytes: 10_000, uploadedBytes: 0, remainingBytes: 10_000 } });
+        rerender(
+            <ShareDrop
+                slug="drop-reload-slug"
+                name="Guest photos"
+                expiresAt=""
+                maxBytes={10_000}
+                uploadedBytes={0}
+                remainingBytes={10_000}
+            />,
+        );
+    });
+
+    expect(screen.getByText(/5\.9 KB of 9\.8 KB left/)).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+});

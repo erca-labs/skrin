@@ -241,7 +241,12 @@ func ServeLoop(parentCtx context.Context, conn *websocket.Conn, cfg LoopConfig) 
 		SendRevokedAndClose(ctx, conn, payload)
 		return
 	case <-cfg.Closed:
-		_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+		select {
+		case payload := <-cfg.Revoked:
+			SendRevokedAndClose(ctx, conn, payload)
+		default:
+			_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+		}
 		return
 	default:
 	}
@@ -261,7 +266,12 @@ func ServeLoop(parentCtx context.Context, conn *websocket.Conn, cfg LoopConfig) 
 			SendRevokedAndClose(ctx, conn, payload)
 			return
 		case <-cfg.Closed:
-			_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+			select {
+			case payload := <-cfg.Revoked:
+				SendRevokedAndClose(ctx, conn, payload)
+			default:
+				_ = conn.Close(websocket.StatusGoingAway, "server shutting down")
+			}
 			return
 		default:
 		}

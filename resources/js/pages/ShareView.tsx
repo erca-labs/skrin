@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react';
 import { DownloadIcon, FolderIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { EmptyState } from '@/components/EmptyState';
 import { EntryIcon } from '@/components/EntryIcon';
@@ -12,7 +12,7 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { PublicLayout } from '@/layouts/PublicLayout';
 import { formatBytes, formatDate } from '@/lib/format';
-import { type RealtimeCursor, useShareRealtime } from '@/lib/realtime';
+import { type RealtimeCursor, type ShareEntriesPayload, useShareRealtime } from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
 import { formatChangeSummaryToast, pushToast } from '@/lib/toast';
 import type { Entry } from '@/pages/Folder';
@@ -48,6 +48,21 @@ function revokedMessage(reason: string): string {
     }
 }
 
+function applyShareEntriesDelta(current: Entry[], payload: ShareEntriesPayload): Entry[] {
+    const upserts = payload.upserts ?? [];
+    const removed = payload.removed ?? [];
+    if (upserts.length === 0 && removed.length === 0) {
+        return current;
+    }
+    const removedSet = new Set(removed);
+    const kept = current.filter((item) => !removedSet.has(item.path));
+    const byPath = new Map(kept.map((item) => [item.path, item]));
+    for (const entry of upserts) {
+        byPath.set(entry.path, entry);
+    }
+    return sortShareEntries(Array.from(byPath.values()));
+}
+
 export default function ShareView({ slug, name, kind, size, previewKind, entries, expiresAt, realtime }: Props) {
     const [liveSize, setLiveSize] = useState(size);
     const [liveEntries, setLiveEntries] = useState(entries);
@@ -56,14 +71,83 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
     const [notice, setNotice] = useState<string | null>(null);
     const [revokedReason, setRevokedReason] = useState<string | null>(null);
 
-    useEffect(() => setLiveSize(size), [size]);
-    useEffect(() => setLiveEntries(entries), [entries]);
+    const previewItemRef = useRef<Entry | null>(previewItem);
+    previewItemRef.current = previewItem;
+    const revokedReasonRef = useRef<string | null>(revokedReason);
+    revokedReasonRef.current = revokedReason;
+    const reloadingRef = useRef(false);
+    const pendingDeltasRef = useRef<ShareEntriesPayload[]>([]);
+    const appliedSnapshotRef = useRef<{ entries: Entry[]; size: number } | null>(null);
+
+    const reconcileSnapshot = useCallback(
+        (baseEntries: Entry[], baseSize: number, fromResync: boolean) => {
+            let nextEntries = baseEntries;
+            let nextSize = baseSize;
+            if (pendingDeltasRef.current.length > 0) {
+                for (const delta of pendingDeltasRef.current) {
+                    if (typeof delta.size === 'number') {
+                        nextSize = delta.size;
+                    }
+                    nextEntries = applyShareEntriesDelta(nextEntries, delta);
+                }
+                pendingDeltasRef.current = [];
+            }
+
+            reloadingRef.current = false;
+            appliedSnapshotRef.current = { entries: baseEntries, size: baseSize };
+            setLiveSize(nextSize);
+            setLiveEntries(nextEntries);
+
+            if (!fromResync) {
+                return;
+            }
+            if (revokedReasonRef.current) {
+                setPreviewItem(null);
+                return;
+            }
+            if (kind === 'file') {
+                setPreviewRevision((rev) => rev + 1);
+                return;
+            }
+            const currentPreview = previewItemRef.current;
+            if (currentPreview) {
+                const match = nextEntries.find((item) => item.path === currentPreview.path);
+                if (!match) {
+                    setPreviewItem(null);
+                    setNotice(`${currentPreview.name} was removed.`);
+                    pushToast({ message: `${currentPreview.name} was removed.` });
+                } else {
+                    setPreviewItem(match);
+                    setPreviewRevision((rev) => rev + 1);
+                }
+            }
+        },
+        [kind],
+    );
+
+    useEffect(() => {
+        const applied = appliedSnapshotRef.current;
+        if (applied && applied.entries === entries && applied.size === size) {
+            return;
+        }
+        if (reloadingRef.current) {
+            reconcileSnapshot(entries, size, true);
+            return;
+        }
+        pendingDeltasRef.current = [];
+        appliedSnapshotRef.current = { entries, size };
+        setLiveSize(size);
+        setLiveEntries(entries);
+    }, [entries, size, reconcileSnapshot]);
 
     useShareRealtime(slug, {
         cursor: realtime,
         onMessage: (msg) => {
             if (msg.type !== 'share.entries') {
                 return;
+            }
+            if (reloadingRef.current) {
+                pendingDeltasRef.current.push(msg.payload);
             }
             const { size: nextSize, upserts = [], removed = [], renames = [], summary } = msg.payload;
             if (typeof nextSize === 'number') {
@@ -74,33 +158,27 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
             }
             if (upserts.length > 0 || removed.length > 0) {
                 const removedSet = new Set(removed);
-                setLiveEntries((prev) => {
-                    const kept = prev.filter((item) => !removedSet.has(item.path));
-                    const byPath = new Map(kept.map((item) => [item.path, item]));
-                    for (const entry of upserts) {
-                        byPath.set(entry.path, entry);
-                    }
-                    return sortShareEntries(Array.from(byPath.values()));
-                });
+                setLiveEntries((prev) => applyShareEntriesDelta(prev, msg.payload));
 
+                const currentPreview = previewItemRef.current;
                 const renameFromMap = new Map(renames.map((rn) => [rn.from, rn.to]));
                 const upsertByPath = new Map(upserts.map((entry) => [entry.path, entry]));
-                if (previewItem) {
-                    const renamedTo = renameFromMap.get(previewItem.path);
+                if (currentPreview && !revokedReasonRef.current) {
+                    const renamedTo = renameFromMap.get(currentPreview.path);
                     if (renamedTo) {
                         const target = upsertByPath.get(renamedTo);
                         if (target) {
                             setPreviewItem(target);
                         } else {
-                            const nextName = renamedTo.split('/').pop() ?? previewItem.name;
-                            setPreviewItem({ ...previewItem, path: renamedTo, name: nextName });
+                            const nextName = renamedTo.split('/').pop() ?? currentPreview.name;
+                            setPreviewItem({ ...currentPreview, path: renamedTo, name: nextName });
                         }
-                    } else if (removedSet.has(previewItem.path)) {
+                    } else if (removedSet.has(currentPreview.path)) {
                         setPreviewItem(null);
-                        setNotice(`${previewItem.name} was removed.`);
-                        pushToast({ message: `${previewItem.name} was removed.` });
+                        setNotice(`${currentPreview.name} was removed.`);
+                        pushToast({ message: `${currentPreview.name} was removed.` });
                     } else {
-                        const updated = upsertByPath.get(previewItem.path);
+                        const updated = upsertByPath.get(currentPreview.path);
                         if (updated) {
                             setPreviewItem(updated);
                             setPreviewRevision((rev) => rev + 1);
@@ -121,34 +199,29 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
             }
         },
         onResync: () => {
+            reloadingRef.current = true;
+            pendingDeltasRef.current = [];
+            appliedSnapshotRef.current = null;
             router.reload({
                 only: ['entries', 'size'],
                 onSuccess: (page) => {
-                    const nextProps = page.props as Partial<Props>;
-                    if (typeof nextProps.size === 'number') {
-                        setLiveSize(nextProps.size);
-                        if (kind === 'file') {
-                            setPreviewRevision((rev) => rev + 1);
-                        }
+                    if (reloadingRef.current) {
+                        const nextProps = page.props as Partial<Props>;
+                        reconcileSnapshot(
+                            Array.isArray(nextProps.entries) ? nextProps.entries : entries,
+                            typeof nextProps.size === 'number' ? nextProps.size : size,
+                            true,
+                        );
                     }
-                    if (Array.isArray(nextProps.entries)) {
-                        setLiveEntries(nextProps.entries);
-                        if (previewItem) {
-                            const match = nextProps.entries.find((item) => item.path === previewItem.path);
-                            if (!match) {
-                                setPreviewItem(null);
-                                setNotice(`${previewItem.name} was removed.`);
-                                pushToast({ message: `${previewItem.name} was removed.` });
-                            } else {
-                                setPreviewItem(match);
-                                setPreviewRevision((rev) => rev + 1);
-                            }
-                        }
-                    }
+                },
+                onFinish: () => {
+                    reloadingRef.current = false;
+                    pendingDeltasRef.current = [];
                 },
             });
         },
         onRevoked: (payload) => {
+            revokedReasonRef.current = payload.reason;
             setPreviewItem(null);
             setRevokedReason(payload.reason);
         },
@@ -287,7 +360,11 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
                 </Table>
             )}
 
-            <FilePreviewDialog file={previewItem} href={fileUrl} onClose={() => setPreviewItem(null)} />
+            <FilePreviewDialog
+                file={revokedReason ? null : previewItem}
+                href={fileUrl}
+                onClose={() => setPreviewItem(null)}
+            />
         </PublicLayout>
     );
 }

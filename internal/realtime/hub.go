@@ -246,18 +246,19 @@ type Hub struct {
 	debounceWindow  time.Duration
 	maxCoalesceWait time.Duration
 
-	mu              sync.Mutex
-	closed          bool
-	seq             uint64
-	revokeGen       uint64
-	folderRevokedAt map[int64]map[int64]uint64
-	userRevokedAt   map[int64]uint64
-	history         []historyEntry
-	users           map[int64]map[*userSubscriber]struct{}
-	shares          map[int64]map[*shareSubscriber]struct{}
-	agents          map[int64]map[*agentSubscriber]struct{}
-	pendingFold     map[folderCoalesceKey]*pendingFolderDelta
-	pendingShr      map[shareCoalesceKey]*pendingShareDelta
+	mu                    sync.Mutex
+	closed                bool
+	seq                   uint64
+	revokeGen             uint64
+	folderRevokedAt       map[int64]map[int64]uint64
+	folderEditorRevokedAt map[int64]map[int64]uint64
+	userRevokedAt         map[int64]uint64
+	history               []historyEntry
+	users                 map[int64]map[*userSubscriber]struct{}
+	shares                map[int64]map[*shareSubscriber]struct{}
+	agents                map[int64]map[*agentSubscriber]struct{}
+	pendingFold           map[folderCoalesceKey]*pendingFolderDelta
+	pendingShr            map[shareCoalesceKey]*pendingShareDelta
 }
 
 // NewHub creates a new realtime Hub.
@@ -283,18 +284,19 @@ func NewHub(opts Options) *Hub {
 	}
 
 	return &Hub{
-		serverID:        uuid.NewString(),
-		historySize:     historySize,
-		subscriberQueue: subQueue,
-		debounceWindow:  debounce,
-		maxCoalesceWait: maxWait,
-		folderRevokedAt: make(map[int64]map[int64]uint64),
-		userRevokedAt:   make(map[int64]uint64),
-		users:           make(map[int64]map[*userSubscriber]struct{}),
-		shares:          make(map[int64]map[*shareSubscriber]struct{}),
-		agents:          make(map[int64]map[*agentSubscriber]struct{}),
-		pendingFold:     make(map[folderCoalesceKey]*pendingFolderDelta),
-		pendingShr:      make(map[shareCoalesceKey]*pendingShareDelta),
+		serverID:              uuid.NewString(),
+		historySize:           historySize,
+		subscriberQueue:       subQueue,
+		debounceWindow:        debounce,
+		maxCoalesceWait:       maxWait,
+		folderRevokedAt:       make(map[int64]map[int64]uint64),
+		folderEditorRevokedAt: make(map[int64]map[int64]uint64),
+		userRevokedAt:         make(map[int64]uint64),
+		users:                 make(map[int64]map[*userSubscriber]struct{}),
+		shares:                make(map[int64]map[*shareSubscriber]struct{}),
+		agents:                make(map[int64]map[*agentSubscriber]struct{}),
+		pendingFold:           make(map[folderCoalesceKey]*pendingFolderDelta),
+		pendingShr:            make(map[shareCoalesceKey]*pendingShareDelta),
 	}
 }
 
@@ -331,9 +333,9 @@ func (h *Hub) AudienceGen() uint64 {
 	return h.revokeGen
 }
 
-// RequestResyncAll invalidates replay history and signals all connected user and share
-// WebSockets to perform a catch-up refresh (for example, after recovering from a
-// sync-engine event-stream outage).
+// RequestResyncAll invalidates replay history, discards pending coalesced batches,
+// and signals all connected user and share WebSockets to perform a catch-up refresh
+// (for example, after recovering from a sync-engine event-stream outage).
 func (h *Hub) RequestResyncAll() {
 	h.mu.Lock()
 	if h.closed {
@@ -342,6 +344,18 @@ func (h *Hub) RequestResyncAll() {
 	}
 	h.seq++
 	h.history = h.history[:0]
+	for _, pending := range h.pendingFold {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
+	}
+	clear(h.pendingFold)
+	for _, pending := range h.pendingShr {
+		if pending.timer != nil {
+			pending.timer.Stop()
+		}
+	}
+	clear(h.pendingShr)
 	for _, subs := range h.users {
 		for sub := range subs {
 			sub.signalResync()
@@ -534,7 +548,7 @@ func (h *Hub) replayLocked(since uint64, clientServerID string, match func(histo
 func (h *Hub) PublishToUsers(userIDs []int64, msg Message) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.publishToUsersLocked(userIDs, msg, 0, 0, false)
+	return h.publishToUsersLocked(userIDs, msg, 0, 0, false, false)
 }
 
 // PublishToUsersForFolder broadcasts a folder-scoped msg to userIDs, dropping any user
@@ -542,14 +556,24 @@ func (h *Hub) PublishToUsers(userIDs []int64, msg Message) uint64 {
 func (h *Hub) PublishToUsersForFolder(userIDs []int64, folderID int64, audienceGen uint64, msg Message) uint64 {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	return h.publishToUsersLocked(userIDs, msg, folderID, audienceGen, true)
+	return h.publishToUsersLocked(userIDs, msg, folderID, audienceGen, true, false)
 }
 
-func (h *Hub) filterActiveUsersLocked(userIDs []int64, folderID int64, audienceGen uint64) []int64 {
+// PublishToEditorsForFolder broadcasts an editor-only folder msg to userIDs, dropping
+// any user whose account, folder access, or editor role on folderID was revoked after
+// audienceGen was captured.
+func (h *Hub) PublishToEditorsForFolder(userIDs []int64, folderID int64, audienceGen uint64, msg Message) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.publishToUsersLocked(userIDs, msg, folderID, audienceGen, true, true)
+}
+
+func (h *Hub) filterActiveUsersLocked(userIDs []int64, folderID int64, audienceGen uint64, requireEditor bool) []int64 {
 	if len(userIDs) == 0 {
 		return nil
 	}
 	folderRev := h.folderRevokedAt[folderID]
+	editorRev := h.folderEditorRevokedAt[folderID]
 	out := make([]int64, 0, len(userIDs))
 	for _, uid := range userIDs {
 		if uid <= 0 {
@@ -563,18 +587,23 @@ func (h *Hub) filterActiveUsersLocked(userIDs []int64, folderID int64, audienceG
 				continue
 			}
 		}
+		if requireEditor && folderID != 0 && editorRev != nil {
+			if revGen := editorRev[uid]; revGen > audienceGen {
+				continue
+			}
+		}
 		out = append(out, uid)
 	}
 	return out
 }
 
-func (h *Hub) publishToUsersLocked(userIDs []int64, msg Message, explicitFolderID int64, audienceGen uint64, checkGen bool) uint64 {
+func (h *Hub) publishToUsersLocked(userIDs []int64, msg Message, explicitFolderID int64, audienceGen uint64, checkGen bool, requireEditor bool) uint64 {
 	if h.closed || len(userIDs) == 0 {
 		return 0
 	}
 
 	if checkGen {
-		userIDs = h.filterActiveUsersLocked(userIDs, explicitFolderID, audienceGen)
+		userIDs = h.filterActiveUsersLocked(userIDs, explicitFolderID, audienceGen, requireEditor)
 		if len(userIDs) == 0 {
 			return 0
 		}
@@ -755,6 +784,43 @@ func (h *Hub) RevokeOtherSessions(userID int64, keepSessionID, reason string) {
 	payload := RevokedPayload{Scope: ScopeSession, Reason: reason}
 	for _, sub := range revoked {
 		sub.revoke(payload)
+	}
+}
+
+// DemoteFolderMember invalidates in-flight and retained editor-only events (trash,
+// history, conflicts) for userID on folderID when their role is reduced to viewer,
+// without closing sockets or interrupting viewer-visible folder.entries delivery.
+func (h *Hub) DemoteFolderMember(folderID, userID int64) {
+	if folderID <= 0 || userID <= 0 {
+		return
+	}
+	h.mu.Lock()
+	h.revokeGen++
+	revMap := h.folderEditorRevokedAt[folderID]
+	if revMap == nil {
+		revMap = make(map[int64]uint64, 1)
+		h.folderEditorRevokedAt[folderID] = revMap
+	}
+	revMap[userID] = h.revokeGen
+
+	for i := range h.history {
+		entry := &h.history[i]
+		if entry.shareID != 0 || !entry.matchesFolder(folderID) {
+			continue
+		}
+		if isEditorOnlyMessageType(entry.msg.Type) {
+			delete(entry.users, userID)
+		}
+	}
+	h.mu.Unlock()
+}
+
+func isEditorOnlyMessageType(msgType string) bool {
+	switch msgType {
+	case TypeTrashChanged, TypeHistoryChanged, TypeConflictsChanged:
+		return true
+	default:
+		return false
 	}
 }
 

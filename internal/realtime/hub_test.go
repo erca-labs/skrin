@@ -502,3 +502,126 @@ func TestHubRequestResyncAllSignalsSubscribersAndInvalidatesReplay(t *testing.T)
 		t.Fatalf("expected resync for offline client after RequestResyncAll, got info=%+v replay=%d", info, len(replay))
 	}
 }
+
+func TestHubRequestResyncAllDiscardsPendingBatches(t *testing.T) {
+	hub := NewHub(Options{
+		DebounceWindow:  40 * time.Millisecond,
+		MaxCoalesceWait: 100 * time.Millisecond,
+	})
+	defer hub.Close()
+
+	userSub, _, _ := hub.SubscribeUser(1, "s1", 0, "")
+	defer userSub.Close()
+	shareSub, _, _ := hub.SubscribeShare(5, 0, "")
+	defer shareSub.Close()
+
+	// Queue pending folder and share batches that haven't flushed yet.
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Removed:  []string{"stale.txt"},
+	})
+	hub.PublishShareEntries(5, "tab-a", ShareEntriesPayload{
+		Kind:    "dir",
+		Removed: []string{"stale.txt"},
+	})
+
+	// RequestResyncAll must discard both pending batches so their timers never publish stale deltas.
+	hub.RequestResyncAll()
+
+	select {
+	case <-userSub.Resync:
+	default:
+		t.Fatal("expected user resync signal")
+	}
+	select {
+	case <-shareSub.Resync:
+	default:
+		t.Fatal("expected share resync signal")
+	}
+
+	// Wait past debounceWindow and verify no stale messages flush.
+	select {
+	case msg := <-userSub.Messages:
+		t.Fatalf("stale pending folder batch flushed after RequestResyncAll: %+v", msg)
+	case msg := <-shareSub.Messages:
+		t.Fatalf("stale pending share batch flushed after RequestResyncAll: %+v", msg)
+	case <-time.After(90 * time.Millisecond):
+	}
+}
+
+func TestHubDemoteFolderMemberPurgesEditorOnlyAndPreservesViewerEntries(t *testing.T) {
+	hub := NewHub(Options{
+		HistorySize:     32,
+		DebounceWindow:  10 * time.Millisecond,
+		MaxCoalesceWait: 20 * time.Millisecond,
+	})
+	defer hub.Close()
+
+	genBeforeDemote := hub.AudienceGen()
+
+	// Publish editor-only events AND a viewer-visible folder.entries event for user 2.
+	hub.PublishToEditorsForFolder([]int64{1, 2}, 10, genBeforeDemote, Message{
+		Type:    TypeTrashChanged,
+		Payload: TrashChangedPayload{FolderID: 10, RemovedIDs: []int64{1}},
+	})
+	hub.PublishToEditorsForFolder([]int64{1, 2}, 10, genBeforeDemote, Message{
+		Type:    TypeHistoryChanged,
+		Payload: HistoryChangedPayload{FolderID: 10},
+	})
+	hub.PublishToEditorsForFolder([]int64{1, 2}, 10, genBeforeDemote, Message{
+		Type:    TypeConflictsChanged,
+		Payload: ConflictsChangedPayload{FolderID: 10},
+	})
+	hub.PublishToUsersForFolder([]int64{1, 2}, 10, genBeforeDemote, Message{
+		Type:    TypeFolderEntries,
+		Payload: FolderEntriesPayload{FolderID: 10, Removed: []string{"visible.txt"}},
+	})
+
+	sub2, _, _ := hub.SubscribeUser(2, "s2", 0, "")
+	defer sub2.Close()
+
+	// Demote user 2 to viewer on folder 10.
+	hub.DemoteFolderMember(10, 2)
+
+	// Socket must NOT be revoked or closed.
+	select {
+	case rev := <-sub2.Revoked:
+		t.Fatalf("demotion must not revoke socket, got %+v", rev)
+	case <-sub2.Closed:
+		t.Fatal("demotion must not close socket")
+	default:
+	}
+
+	// Stale-audience editor-only publish must be dropped for user 2.
+	hub.PublishToEditorsForFolder([]int64{2}, 10, genBeforeDemote, Message{
+		Type:    TypeHistoryChanged,
+		Payload: HistoryChangedPayload{FolderID: 10},
+	})
+	select {
+	case leaked := <-sub2.Messages:
+		t.Fatalf("demoted user received stale editor-only event: %+v", leaked)
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	// Viewer-visible folder.entries with genBeforeDemote still delivers to user 2.
+	hub.PublishFolderEntriesWithGen([]int64{2}, genBeforeDemote, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Removed:  []string{"still-visible.txt"},
+	})
+	msg := recvMsgTimeout(t, sub2.Messages, time.Second)
+	if msg.Type != TypeFolderEntries {
+		t.Fatalf("demoted viewer got %s, want folder.entries", msg.Type)
+	}
+
+	// Reconnecting user 2 from seq 0 must replay folder.entries ONLY (no trash/history/conflicts).
+	reconn, _, replay := hub.SubscribeUser(2, "s2b", 0, hub.ServerID())
+	defer reconn.Close()
+	for _, m := range replay {
+		if m.Type == TypeTrashChanged || m.Type == TypeHistoryChanged || m.Type == TypeConflictsChanged {
+			t.Fatalf("demoted user replayed editor-only event %s: %+v", m.Type, m)
+		}
+	}
+	if len(replay) != 2 {
+		t.Fatalf("expected 2 folder.entries replay frames for demoted viewer, got %d: %+v", len(replay), replay)
+	}
+}

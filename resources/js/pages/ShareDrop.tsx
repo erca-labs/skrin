@@ -1,6 +1,6 @@
 import { router } from '@inertiajs/react';
 import { UploadIcon } from 'lucide-react';
-import { type DragEvent, useEffect, useRef, useState } from 'react';
+import { type DragEvent, useCallback, useEffect, useRef, useState } from 'react';
 
 import { UploadQueue } from '@/components/UploadQueue';
 import { Alert } from '@/components/ui/alert';
@@ -42,34 +42,86 @@ export default function ShareDrop({ slug, name, expiresAt, maxBytes, uploadedByt
     const [folderNotice, setFolderNotice] = useState(false);
     const inputRef = useRef<HTMLInputElement>(null);
     const endpoint = `/s/${slug}/uploads`;
+    const reloadingRef = useRef(false);
+    const pendingQuotaRef = useRef<{ max_bytes: number; uploaded_bytes: number; remaining_bytes: number } | null>(null);
+    const appliedPropsRef = useRef<{
+        maxBytes?: number;
+        uploadedBytes?: number;
+        remainingBytes?: number;
+    } | null>(null);
 
-    useEffect(() => setLiveMaxBytes(maxBytes), [maxBytes]);
-    useEffect(() => setLiveUploadedBytes(uploadedBytes), [uploadedBytes]);
-    useEffect(() => setLiveRemainingBytes(remainingBytes), [remainingBytes]);
+    const reconcileQuota = useCallback((baseMax?: number, baseUploaded?: number, baseRemaining?: number) => {
+        const pending = pendingQuotaRef.current;
+        reloadingRef.current = false;
+        pendingQuotaRef.current = null;
+        appliedPropsRef.current = {
+            maxBytes: baseMax,
+            uploadedBytes: baseUploaded,
+            remainingBytes: baseRemaining,
+        };
+        if (pending) {
+            setLiveMaxBytes(pending.max_bytes);
+            setLiveUploadedBytes(pending.uploaded_bytes);
+            setLiveRemainingBytes(pending.remaining_bytes);
+            return;
+        }
+        setLiveMaxBytes(baseMax);
+        setLiveUploadedBytes(baseUploaded);
+        setLiveRemainingBytes(baseRemaining);
+    }, []);
 
-    function reloadQuota() {
+    useEffect(() => {
+        const applied = appliedPropsRef.current;
+        if (
+            applied &&
+            applied.maxBytes === maxBytes &&
+            applied.uploadedBytes === uploadedBytes &&
+            applied.remainingBytes === remainingBytes
+        ) {
+            return;
+        }
+        if (reloadingRef.current) {
+            reconcileQuota(maxBytes, uploadedBytes, remainingBytes);
+            return;
+        }
+        pendingQuotaRef.current = null;
+        appliedPropsRef.current = { maxBytes, uploadedBytes, remainingBytes };
+        setLiveMaxBytes(maxBytes);
+        setLiveUploadedBytes(uploadedBytes);
+        setLiveRemainingBytes(remainingBytes);
+    }, [maxBytes, uploadedBytes, remainingBytes, reconcileQuota]);
+
+    const reloadQuota = useCallback(() => {
+        reloadingRef.current = true;
+        pendingQuotaRef.current = null;
+        appliedPropsRef.current = null;
         router.reload({
             only: ['uploadedBytes', 'remainingBytes', 'maxBytes'],
             onSuccess: (page) => {
-                const nextProps = page.props as Partial<Props>;
-                if (nextProps.maxBytes !== undefined) {
-                    setLiveMaxBytes(nextProps.maxBytes);
-                }
-                if (nextProps.uploadedBytes !== undefined) {
-                    setLiveUploadedBytes(nextProps.uploadedBytes);
-                }
-                if (nextProps.remainingBytes !== undefined) {
-                    setLiveRemainingBytes(nextProps.remainingBytes);
+                if (reloadingRef.current) {
+                    const nextProps = page.props as Partial<Props>;
+                    reconcileQuota(
+                        nextProps.maxBytes ?? maxBytes,
+                        nextProps.uploadedBytes ?? uploadedBytes,
+                        nextProps.remainingBytes ?? remainingBytes,
+                    );
                 }
             },
+            onFinish: () => {
+                reloadingRef.current = false;
+                pendingQuotaRef.current = null;
+            },
         });
-    }
+    }, [maxBytes, uploadedBytes, remainingBytes, reconcileQuota]);
 
     useShareRealtime(slug, {
         cursor: realtime,
         onMessage: (msg) => {
             if (msg.type !== 'share.drop') {
                 return;
+            }
+            if (reloadingRef.current) {
+                pendingQuotaRef.current = msg.payload;
             }
             setLiveMaxBytes(msg.payload.max_bytes);
             setLiveUploadedBytes(msg.payload.uploaded_bytes);

@@ -159,6 +159,29 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
         });
     }, [clearPendingStats, reconcileStats]);
 
+    useEffect(() => {
+        if (typeof router.on !== 'function') {
+            return;
+        }
+        const stopBefore = router.on('before', ({ detail: { visit } }) => {
+            if (visit.method === 'get' && visit.url.pathname === '/') {
+                if (!statsReloadingRef.current) {
+                    statsReloadingRef.current = true;
+                    clearPendingStats();
+                    appliedStatsRef.current = undefined;
+                }
+            }
+        });
+        const stopFinish = router.on('finish', () => {
+            statsReloadingRef.current = false;
+            clearPendingStats();
+        });
+        return () => {
+            stopBefore();
+            stopFinish();
+        };
+    }, [clearPendingStats]);
+
     useEffect(() => setLiveFolders(folders), [folders]);
     useEffect(() => {
         if (stats === appliedStatsRef.current) {
