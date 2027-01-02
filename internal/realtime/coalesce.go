@@ -38,16 +38,18 @@ type pendingShareDelta struct {
 // Any pending batch for the same folder from a different origin is flushed first so mutation
 // order across origins is strictly preserved.
 func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload FolderEntriesPayload) {
-	h.publishFolderEntries(userIDs, 0, false, origin, payload)
+	h.publishFolderEntries(userIDs, 0, false, 0, false, origin, payload)
 }
 
-// PublishFolderEntriesWithGen coalesces rapid entry deltas per (folderID, origin) and drops
-// any user whose account or access to payload.FolderID was revoked after audienceGen was captured.
-func (h *Hub) PublishFolderEntriesWithGen(userIDs []int64, audienceGen uint64, origin string, payload FolderEntriesPayload) {
-	h.publishFolderEntries(userIDs, audienceGen, true, origin, payload)
+// PublishFolderEntriesWithGen coalesces rapid entry deltas per (folderID, origin),
+// dropping any user whose account or access to payload.FolderID was revoked after
+// audienceGen was captured, and dropping the entire publication if a recovery resync
+// advanced the hub's recoveryEpoch since recoveryEpoch was captured.
+func (h *Hub) PublishFolderEntriesWithGen(userIDs []int64, audienceGen uint64, recoveryEpoch uint64, origin string, payload FolderEntriesPayload) {
+	h.publishFolderEntries(userIDs, audienceGen, true, recoveryEpoch, true, origin, payload)
 }
 
-func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen bool, origin string, payload FolderEntriesPayload) {
+func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen bool, recoveryEpoch uint64, checkEpoch bool, origin string, payload FolderEntriesPayload) {
 	cleanUsers := dedupeUserIDs(userIDs)
 	if len(cleanUsers) == 0 {
 		return
@@ -58,6 +60,9 @@ func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.closed {
+		return
+	}
+	if checkEpoch && h.recoveryEpoch != recoveryEpoch {
 		return
 	}
 
@@ -73,7 +78,7 @@ func (h *Hub) publishFolderEntries(userIDs []int64, audienceGen uint64, checkGen
 
 	now := time.Now()
 	pending, exists := h.pendingFold[key]
-	if exists && hasOverlappingNonExactRename(pending.payload.Renames, payload.Renames) {
+	if exists && hasConflictingRename(pending.payload.Renames, payload.Renames) {
 		if pending.timer != nil {
 			pending.timer.Stop()
 		}
@@ -188,7 +193,7 @@ func (h *Hub) PublishShareEntries(shareID int64, origin string, payload ShareEnt
 
 	now := time.Now()
 	pending, exists := h.pendingShr[key]
-	if exists && hasOverlappingNonExactRename(pending.payload.Renames, payload.Renames) {
+	if exists && hasConflictingRename(pending.payload.Renames, payload.Renames) {
 		if pending.timer != nil {
 			pending.timer.Stop()
 		}
@@ -415,17 +420,18 @@ func isAncestorOrDescendantPath(a, b string) bool {
 	return strings.HasPrefix(a, b+"/") || strings.HasPrefix(b, a+"/")
 }
 
-// hasOverlappingNonExactRename reports whether merging next renames onto base renames
-// would combine nested/ancestor path renames (e.g. A->B followed by B/x->D/x) that
-// cannot be collapsed by exact-match chaining alone and must be delivered sequentially.
-func hasOverlappingNonExactRename(base, next []RenameDelta) bool {
+// hasConflictingRename reports whether merging next renames onto base renames
+// would collapse chained, swapped, or nested path renames (e.g. A->B then B->C,
+// A->tmp then B->A then tmp->B, or A->B then B/x->D/x). Flushing before queuing
+// preserves exact sequential delivery for viewers who opened any intermediate path.
+func hasConflictingRename(base, next []RenameDelta) bool {
 	if len(base) == 0 || len(next) == 0 {
 		return false
 	}
 	for _, b := range base {
 		for _, n := range next {
-			if b.To == n.From {
-				continue
+			if b.To == n.From || b.From == n.To || b.From == n.From || b.To == n.To {
+				return true
 			}
 			if isAncestorOrDescendantPath(b.To, n.From) ||
 				isAncestorOrDescendantPath(b.From, n.From) ||

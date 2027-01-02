@@ -11,7 +11,7 @@ import { appLayout } from '@/layouts/AppLayout';
 import { Alert } from '@/components/ui/alert';
 import { Button } from '@/components/ui/button';
 import { formatBytes, formatLocation, formatVersionDate } from '@/lib/format';
-import { useRealtimeMessage } from '@/lib/realtime';
+import { type RealtimeCursor, useRealtimeMessage } from '@/lib/realtime';
 
 interface ConflictEntry {
     folder_id: number;
@@ -34,6 +34,7 @@ interface Props {
     };
     conflicts: ConflictEntry[];
     notice?: string;
+    realtime?: RealtimeCursor;
 }
 
 /** One of the two files, with the button that keeps it. */
@@ -89,18 +90,25 @@ function Choice({
     );
 }
 
-export default function Conflicts({ conflicts, notice }: Props) {
+export default function Conflicts({ conflicts, notice, realtime }: Props) {
     const [liveConflicts, setLiveConflicts] = useState(conflicts);
 
     useEffect(() => setLiveConflicts(conflicts), [conflicts]);
 
-    useRealtimeMessage((msg) => {
-        if (msg.type !== 'conflicts.changed') {
-            return;
-        }
-        const { folder_id: folderId, conflicts: nextForFolder } = msg.payload;
-        setLiveConflicts((prev) => [...prev.filter((item) => item.folder_id !== folderId), ...nextForFolder]);
-    });
+    useRealtimeMessage(
+        (msg) => {
+            if (msg.type !== 'conflicts.changed') {
+                return;
+            }
+            const { folder_id: folderId, conflicts: nextForFolder } = msg.payload;
+            setLiveConflicts((prev) => [...prev.filter((item) => item.folder_id !== folderId), ...nextForFolder]);
+        },
+        {
+            cursor: realtime,
+            types: ['conflicts.changed'],
+            reloadOnly: ['conflicts'],
+        },
+    );
 
     return (
         <>

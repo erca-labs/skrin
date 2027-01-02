@@ -12,7 +12,7 @@ import { appLayout } from '@/layouts/AppLayout';
 import { Alert } from '@/components/ui/alert';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatBytes, formatLocation, formatVersionDate } from '@/lib/format';
-import { useRealtimeMessage } from '@/lib/realtime';
+import { type RealtimeCursor, useRealtimeMessage } from '@/lib/realtime';
 
 interface VersionEntry {
     folder_id: number;
@@ -32,24 +32,32 @@ interface Props {
     /** Missing until the server has looked through the folders once. */
     versions?: VersionEntry[];
     notice?: string;
+    realtime?: RealtimeCursor;
 }
 
-export default function History({ versions, notice }: Props) {
+export default function History({ versions, notice, realtime }: Props) {
     const [liveVersions, setLiveVersions] = useState(versions);
 
     useEffect(() => setLiveVersions(versions), [versions]);
 
-    useRealtimeMessage((msg) => {
-        if (msg.type !== 'history.changed') {
-            return;
-        }
-        const { folder_id: folderId, versions: nextForFolder } = msg.payload;
-        setLiveVersions((prev) =>
-            [...(prev ?? []).filter((item) => item.folder_id !== folderId), ...nextForFolder].sort(
-                (a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at),
-            ),
-        );
-    });
+    useRealtimeMessage(
+        (msg) => {
+            if (msg.type !== 'history.changed') {
+                return;
+            }
+            const { folder_id: folderId, versions: nextForFolder } = msg.payload;
+            setLiveVersions((prev) =>
+                [...(prev ?? []).filter((item) => item.folder_id !== folderId), ...nextForFolder].sort(
+                    (a, b) => Date.parse(b.saved_at) - Date.parse(a.saved_at),
+                ),
+            );
+        },
+        {
+            cursor: realtime,
+            types: ['history.changed'],
+            reloadOnly: ['versions'],
+        },
+    );
 
     return (
         <>

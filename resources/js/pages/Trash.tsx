@@ -19,7 +19,7 @@ import {
 } from '@/components/ui/dialog';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatBytes, formatDate, formatLocation } from '@/lib/format';
-import { useRealtimeMessage } from '@/lib/realtime';
+import { type RealtimeCursor, useRealtimeMessage } from '@/lib/realtime';
 
 interface TrashEntry {
     id: number;
@@ -54,6 +54,7 @@ interface Props {
     /** Missing until the server has counted the deleted folders once. */
     sizes?: { total: number; folders: Record<string, number> };
     notice?: string;
+    realtime?: RealtimeCursor;
 }
 
 function restoreItem(item: TrashEntry | SyncedEntry) {
@@ -72,6 +73,7 @@ export default function Trash({
     deletedFolders = EMPTY_TRASH_FOLDERS,
     sizes,
     notice,
+    realtime,
 }: Props) {
     const [liveTrashed, setLiveTrashed] = useState(trashed);
     const [liveSynced, setLiveSynced] = useState(syncedItems);
@@ -83,83 +85,92 @@ export default function Trash({
     useEffect(() => setLiveDeletedFolders(deletedFolders), [deletedFolders]);
     useEffect(() => setLiveSizes(sizes), [sizes]);
 
-    useRealtimeMessage((msg) => {
-        if (msg.type !== 'trash.changed') {
-            return;
-        }
-        const {
-            upserts = [],
-            removed_ids: removedIds = [],
-            folder_upserts: folderUpserts = [],
-            removed_folder_ids: removedFolderIds = [],
-            synced_folder_id: syncedFolderId,
-            synced_items: nextSyncedItems,
-            removed_synced: removedSynced = [],
-            folder_sizes: folderSizes,
-        } = msg.payload;
+    useRealtimeMessage(
+        (msg) => {
+            if (msg.type !== 'trash.changed') {
+                return;
+            }
+            const {
+                upserts = [],
+                removed_ids: removedIds = [],
+                folder_upserts: folderUpserts = [],
+                removed_folder_ids: removedFolderIds = [],
+                synced_folder_id: syncedFolderId,
+                synced_items: nextSyncedItems,
+                removed_synced: removedSynced = [],
+                folder_sizes: folderSizes,
+            } = msg.payload;
 
-        if (upserts.length > 0 || removedIds.length > 0) {
-            const removedSet = new Set(removedIds);
-            setLiveTrashed((prev) => {
-                const kept = prev.filter((item) => !removedSet.has(item.id));
-                const byId = new Map(kept.map((item) => [item.id, item]));
-                for (const item of upserts) {
-                    byId.set(item.id, item);
-                }
-                return Array.from(byId.values());
-            });
-        }
-
-        if (folderUpserts.length > 0 || removedFolderIds.length > 0) {
-            const removedSet = new Set(removedFolderIds);
-            setLiveDeletedFolders((prev) => {
-                const kept = prev.filter((f) => !removedSet.has(f.id));
-                const byId = new Map(kept.map((f) => [f.id, f]));
-                for (const f of folderUpserts) {
-                    byId.set(f.id, f);
-                }
-                return Array.from(byId.values()).sort((a, b) => Date.parse(b.deleted_at) - Date.parse(a.deleted_at));
-            });
-        }
-
-        if (syncedFolderId !== undefined) {
-            const nextSynced = nextSyncedItems ?? [];
-            setLiveSynced((prev) => [
-                ...(prev ?? []).filter((item) => item.folder_id !== syncedFolderId),
-                ...nextSynced,
-            ]);
-        } else if (removedSynced.length > 0) {
-            setLiveSynced((prev) =>
-                prev?.filter(
-                    (item) =>
-                        !removedSynced.some(
-                            (r) => r.folder_id === item.folder_id && r.original_path === item.original_path,
-                        ),
-                ),
-            );
-        }
-
-        if (folderSizes || removedFolderIds.length > 0) {
-            setLiveSizes((prev) => {
-                if (!prev && !folderSizes) {
-                    return prev;
-                }
-                const nextFolders = { ...prev?.folders };
-                for (const id of removedFolderIds) {
-                    delete nextFolders[String(id)];
-                }
-                if (folderSizes) {
-                    for (const [id, bytes] of Object.entries(folderSizes)) {
-                        nextFolders[id] = bytes;
+            if (upserts.length > 0 || removedIds.length > 0) {
+                const removedSet = new Set(removedIds);
+                setLiveTrashed((prev) => {
+                    const kept = prev.filter((item) => !removedSet.has(item.id));
+                    const byId = new Map(kept.map((item) => [item.id, item]));
+                    for (const item of upserts) {
+                        byId.set(item.id, item);
                     }
-                }
-                return {
-                    total: prev?.total ?? 0,
-                    folders: nextFolders,
-                };
-            });
-        }
-    });
+                    return Array.from(byId.values());
+                });
+            }
+
+            if (folderUpserts.length > 0 || removedFolderIds.length > 0) {
+                const removedSet = new Set(removedFolderIds);
+                setLiveDeletedFolders((prev) => {
+                    const kept = prev.filter((f) => !removedSet.has(f.id));
+                    const byId = new Map(kept.map((f) => [f.id, f]));
+                    for (const f of folderUpserts) {
+                        byId.set(f.id, f);
+                    }
+                    return Array.from(byId.values()).sort(
+                        (a, b) => Date.parse(b.deleted_at) - Date.parse(a.deleted_at),
+                    );
+                });
+            }
+
+            if (syncedFolderId !== undefined) {
+                const nextSynced = nextSyncedItems ?? [];
+                setLiveSynced((prev) => [
+                    ...(prev ?? []).filter((item) => item.folder_id !== syncedFolderId),
+                    ...nextSynced,
+                ]);
+            } else if (removedSynced.length > 0) {
+                setLiveSynced((prev) =>
+                    prev?.filter(
+                        (item) =>
+                            !removedSynced.some(
+                                (r) => r.folder_id === item.folder_id && r.original_path === item.original_path,
+                            ),
+                    ),
+                );
+            }
+
+            if (folderSizes || removedFolderIds.length > 0) {
+                setLiveSizes((prev) => {
+                    if (!prev && !folderSizes) {
+                        return prev;
+                    }
+                    const nextFolders = { ...prev?.folders };
+                    for (const id of removedFolderIds) {
+                        delete nextFolders[String(id)];
+                    }
+                    if (folderSizes) {
+                        for (const [id, bytes] of Object.entries(folderSizes)) {
+                            nextFolders[id] = bytes;
+                        }
+                    }
+                    return {
+                        total: prev?.total ?? 0,
+                        folders: nextFolders,
+                    };
+                });
+            }
+        },
+        {
+            cursor: realtime,
+            types: ['trash.changed'],
+            reloadOnly: ['items', 'syncedItems', 'deletedFolders', 'sizes'],
+        },
+    );
 
     const items = [...liveTrashed, ...(liveSynced ?? [])].sort(
         (a, b) => Date.parse(b.deleted_at) - Date.parse(a.deleted_at),

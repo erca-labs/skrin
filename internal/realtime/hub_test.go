@@ -398,7 +398,7 @@ func TestHubStaleAudienceGenRejectedAfterRevokeAndRegrantWorks(t *testing.T) {
 	defer sub2.Close()
 
 	// Stale publish using staleGen must deliver to user 1 only, NOT user 2.
-	hub.PublishFolderEntriesWithGen([]int64{1, 2}, staleGen, "tab-a", FolderEntriesPayload{
+	hub.PublishFolderEntriesWithGen([]int64{1, 2}, staleGen, hub.RecoveryEpoch(), "tab-a", FolderEntriesPayload{
 		FolderID: 10,
 		Removed:  []string{"private.txt"},
 	})
@@ -415,7 +415,7 @@ func TestHubStaleAudienceGenRejectedAfterRevokeAndRegrantWorks(t *testing.T) {
 
 	// Simulate re-grant: a fresh AudienceGen captured AFTER revocation delivers to user 2 again.
 	freshGen := hub.AudienceGen()
-	hub.PublishFolderEntriesWithGen([]int64{1, 2}, freshGen, "tab-a", FolderEntriesPayload{
+	hub.PublishFolderEntriesWithGen([]int64{1, 2}, freshGen, hub.RecoveryEpoch(), "tab-a", FolderEntriesPayload{
 		FolderID: 10,
 		Removed:  []string{"regranted.txt"},
 	})
@@ -456,7 +456,7 @@ func TestHubCoalesceNestedRenameFlushesSequentially(t *testing.T) {
 		t.Fatalf("second rename batch = %+v, want [B/x->D/x]", second.Renames)
 	}
 
-	// Exact chain A -> B -> C still coalesces cleanly into A -> C.
+	// Chained rename X -> Y then Y -> Z flushes sequentially so a viewer who opened Y follows Y -> Z.
 	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
 		FolderID: 10,
 		Renames:  []RenameDelta{{From: "X", To: "Y"}},
@@ -465,9 +465,35 @@ func TestHubCoalesceNestedRenameFlushesSequentially(t *testing.T) {
 		FolderID: 10,
 		Renames:  []RenameDelta{{From: "Y", To: "Z"}},
 	})
-	chained := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
-	if len(chained.Renames) != 1 || chained.Renames[0] != (RenameDelta{From: "X", To: "Z"}) {
-		t.Fatalf("chained rename batch = %+v, want [X->Z]", chained.Renames)
+	chain1 := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	chain2 := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	if len(chain1.Renames) != 1 || chain1.Renames[0] != (RenameDelta{From: "X", To: "Y"}) {
+		t.Fatalf("chain batch 1 = %+v, want [X->Y]", chain1.Renames)
+	}
+	if len(chain2.Renames) != 1 || chain2.Renames[0] != (RenameDelta{From: "Y", To: "Z"}) {
+		t.Fatalf("chain batch 2 = %+v, want [Y->Z]", chain2.Renames)
+	}
+
+	// Name swap A -> tmp, B -> A, tmp -> B delivers three sequential batches without collapsing.
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Renames:  []RenameDelta{{From: "A", To: "tmp"}},
+	})
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Renames:  []RenameDelta{{From: "B", To: "A"}},
+	})
+	hub.PublishFolderEntries([]int64{1}, "tab-a", FolderEntriesPayload{
+		FolderID: 10,
+		Renames:  []RenameDelta{{From: "tmp", To: "B"}},
+	})
+	swap1 := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	swap2 := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	swap3 := recvMsgTimeout(t, sub.Messages, time.Second).Payload.(FolderEntriesPayload)
+	if len(swap1.Renames) != 1 || swap1.Renames[0] != (RenameDelta{From: "A", To: "tmp"}) ||
+		len(swap2.Renames) != 1 || swap2.Renames[0] != (RenameDelta{From: "B", To: "A"}) ||
+		len(swap3.Renames) != 1 || swap3.Renames[0] != (RenameDelta{From: "tmp", To: "B"}) {
+		t.Fatalf("swap batches = %+v / %+v / %+v", swap1.Renames, swap2.Renames, swap3.Renames)
 	}
 }
 
@@ -604,7 +630,7 @@ func TestHubDemoteFolderMemberPurgesEditorOnlyAndPreservesViewerEntries(t *testi
 	}
 
 	// Viewer-visible folder.entries with genBeforeDemote still delivers to user 2.
-	hub.PublishFolderEntriesWithGen([]int64{2}, genBeforeDemote, "tab-a", FolderEntriesPayload{
+	hub.PublishFolderEntriesWithGen([]int64{2}, genBeforeDemote, hub.RecoveryEpoch(), "tab-a", FolderEntriesPayload{
 		FolderID: 10,
 		Removed:  []string{"still-visible.txt"},
 	})
@@ -623,5 +649,48 @@ func TestHubDemoteFolderMemberPurgesEditorOnlyAndPreservesViewerEntries(t *testi
 	}
 	if len(replay) != 2 {
 		t.Fatalf("expected 2 folder.entries replay frames for demoted viewer, got %d: %+v", len(replay), replay)
+	}
+}
+
+func TestHubRecoveryEpochFencesStalePublish(t *testing.T) {
+	hub := NewHub(Options{
+		DebounceWindow:  10 * time.Millisecond,
+		MaxCoalesceWait: 20 * time.Millisecond,
+	})
+	defer hub.Close()
+
+	sub, _, _ := hub.SubscribeUser(1, "s1", 0, "")
+	defer sub.Close()
+
+	staleEpoch := hub.RecoveryEpoch()
+	gen := hub.AudienceGen()
+
+	// Recovery resync advances recoveryEpoch.
+	hub.RequestResyncAll()
+	<-sub.Resync
+
+	// Delayed publish captured before recovery must be dropped.
+	staleBytes := int64(10)
+	hub.PublishFolderEntriesWithGen([]int64{1}, gen, staleEpoch, "tab-a", FolderEntriesPayload{
+		FolderID:    10,
+		FolderBytes: &staleBytes,
+		Removed:     []string{"old.txt"},
+	})
+	select {
+	case leaked := <-sub.Messages:
+		t.Fatalf("pre-recovery publish was not fenced: %+v", leaked)
+	case <-time.After(60 * time.Millisecond):
+	}
+
+	// Fresh publish captured AFTER recovery delivers normally.
+	freshBytes := int64(20)
+	hub.PublishFolderEntriesWithGen([]int64{1}, hub.AudienceGen(), hub.RecoveryEpoch(), "tab-a", FolderEntriesPayload{
+		FolderID:    10,
+		FolderBytes: &freshBytes,
+		Removed:     []string{"new.txt"},
+	})
+	msg := recvMsgTimeout(t, sub.Messages, time.Second)
+	if msg.Type != TypeFolderEntries {
+		t.Fatalf("fresh publish got %s, want folder.entries", msg.Type)
 	}
 }

@@ -349,6 +349,7 @@ export default function Folder({
     const [previewNotice, setPreviewNotice] = useState<string | null>(null);
     const [previewRevision, setPreviewRevision] = useState(0);
     const reloadingRef = useRef(false);
+    const pendingReloadCountRef = useRef(0);
     const pendingDeltasRef = useRef<{ seq?: number; payload: FolderEntriesPayload }[]>([]);
     const canEdit = liveRole === 'editor';
     const [view, setView] = useState<ViewMode>(savedView);
@@ -405,7 +406,7 @@ export default function Folder({
 
         const missed = appRealtime.getMissedMessages(realtime);
         if (missed.needsResync) {
-            router.reload({ only: ['entries', 'sizes'] });
+            router.reload({ only: ['entries', 'sizes', 'realtime'] });
         } else {
             for (const msg of missed.messages) {
                 if (msg.type === 'folder.entries' && msg.payload.folder_id === folder.id) {
@@ -449,15 +450,25 @@ export default function Folder({
         if (typeof router.on !== 'function') {
             return;
         }
+        const isThisFolderGet = (visit: { method: string; url: URL; prefetch?: boolean }) =>
+            visit.method === 'get' && visit.url.pathname === `/folders/${folder.id}` && !visit.prefetch;
         const stopBefore = router.on('before', ({ detail: { visit } }) => {
-            if (visit.method === 'get' && visit.url.pathname === `/folders/${folder.id}`) {
-                reloadingRef.current = true;
-                pendingDeltasRef.current = [];
+            if (isThisFolderGet(visit)) {
+                pendingReloadCountRef.current += 1;
+                if (!reloadingRef.current) {
+                    reloadingRef.current = true;
+                    pendingDeltasRef.current = [];
+                }
             }
         });
-        const stopFinish = router.on('finish', () => {
-            reloadingRef.current = false;
-            pendingDeltasRef.current = [];
+        const stopFinish = router.on('finish', ({ detail: { visit } }) => {
+            if (isThisFolderGet(visit) && pendingReloadCountRef.current > 0) {
+                pendingReloadCountRef.current -= 1;
+                if (pendingReloadCountRef.current === 0) {
+                    reloadingRef.current = false;
+                    pendingDeltasRef.current = [];
+                }
+            }
         });
         return () => {
             stopBefore();

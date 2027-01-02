@@ -13,7 +13,7 @@ import { DropdownMenuItem, DropdownMenuLabel, DropdownMenuSeparator } from '@/co
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { copyText } from '@/lib/clipboard';
 import { formatBytes, formatDate, formatLocation } from '@/lib/format';
-import { useRealtimeMessage } from '@/lib/realtime';
+import { type RealtimeCursor, useRealtimeMessage } from '@/lib/realtime';
 
 interface ShareViewItem {
     id: number;
@@ -56,32 +56,40 @@ interface Props {
     shares: ShareViewItem[];
     newShareUrl?: string;
     publicShares: boolean;
+    realtime?: RealtimeCursor;
 }
 
-export default function Shares({ shares, newShareUrl, publicShares }: Props) {
+export default function Shares({ shares, newShareUrl, publicShares, realtime }: Props) {
     const [liveShares, setLiveShares] = useState(shares);
     const [copiedId, setCopiedId] = useState<number | null>(null);
 
     useEffect(() => setLiveShares(shares), [shares]);
 
-    useRealtimeMessage((msg) => {
-        if (msg.type !== 'shares.changed') {
-            return;
-        }
-        const { upserts = [], removed_ids: removedIds = [] } = msg.payload;
-        if (upserts.length === 0 && removedIds.length === 0) {
-            return;
-        }
-        const removedSet = new Set(removedIds);
-        setLiveShares((prev) => {
-            const kept = prev.filter((item) => !removedSet.has(item.id));
-            const byId = new Map(kept.map((item) => [item.id, item]));
-            for (const item of upserts) {
-                byId.set(item.id, item);
+    useRealtimeMessage(
+        (msg) => {
+            if (msg.type !== 'shares.changed') {
+                return;
             }
-            return Array.from(byId.values()).sort((a, b) => b.id - a.id);
-        });
-    });
+            const { upserts = [], removed_ids: removedIds = [] } = msg.payload;
+            if (upserts.length === 0 && removedIds.length === 0) {
+                return;
+            }
+            const removedSet = new Set(removedIds);
+            setLiveShares((prev) => {
+                const kept = prev.filter((item) => !removedSet.has(item.id));
+                const byId = new Map(kept.map((item) => [item.id, item]));
+                for (const item of upserts) {
+                    byId.set(item.id, item);
+                }
+                return Array.from(byId.values()).sort((a, b) => b.id - a.id);
+            });
+        },
+        {
+            cursor: realtime,
+            types: ['shares.changed'],
+            reloadOnly: ['shares'],
+        },
+    );
 
     async function copy(share: ShareViewItem) {
         setCopiedId((await copyText(`${window.location.origin}${share.url}`)) ? share.id : null);

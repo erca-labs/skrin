@@ -650,7 +650,7 @@ test('ShareDrop preserves newer live quota received during an in-flight quota re
     vi.stubGlobal('WebSocket', StubWS);
 
     let capturedOnSuccess: ((page: { props: Record<string, unknown> }) => void) | undefined;
-    vi.spyOn(router, 'reload').mockImplementation((opts?: Record<string, unknown>) => {
+    const reloadSpy = vi.spyOn(router, 'reload').mockImplementation((opts?: Record<string, unknown>) => {
         capturedOnSuccess = opts?.onSuccess as typeof capturedOnSuccess;
         return undefined as never;
     });
@@ -671,6 +671,11 @@ test('ShareDrop preserves newer live quota received during an in-flight quota re
         dropClient?.dispatchForTesting({ type: 'resync', payload: { reason: 'gap' } });
     });
 
+    expect(reloadSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ only: ['uploadedBytes', 'remainingBytes', 'maxBytes'] }),
+    );
+    expect(capturedOnSuccess).toBeDefined();
+
     // Newer live quota arrives during reload.
     act(() => {
         dropClient?.dispatchForTesting({
@@ -682,7 +687,7 @@ test('ShareDrop preserves newer live quota received during an in-flight quota re
 
     // Older reload snapshot arrives with 10_000 remaining.
     act(() => {
-        capturedOnSuccess?.({ props: { maxBytes: 10_000, uploadedBytes: 0, remainingBytes: 10_000 } });
+        capturedOnSuccess!({ props: { maxBytes: 10_000, uploadedBytes: 0, remainingBytes: 10_000 } });
         rerender(
             <ShareDrop
                 slug="drop-reload-slug"
@@ -698,4 +703,35 @@ test('ShareDrop preserves newer live quota received during an in-flight quota re
     expect(screen.getByText(/5\.9 KB of 9\.8 KB left/)).toBeInTheDocument();
 
     vi.unstubAllGlobals();
+});
+
+test('Trash reconciles missed trash.changed updates consumed during navigation', () => {
+    appRealtime.resetCursor();
+    appRealtime.seedCursor({ seq: 20, server_id: 'srv-trash' });
+
+    act(() => {
+        appRealtime.dispatchForTesting({
+            type: 'trash.changed',
+            seq: 21,
+            payload: {
+                upserts: [
+                    {
+                        id: 99,
+                        folder_id: 1,
+                        folder_name: 'My files',
+                        name: 'missed-during-nav.txt',
+                        original_path: 'missed-during-nav.txt',
+                        kind: 'file',
+                        size: 512,
+                        deleted_at: '2026-12-26T10:00:00Z',
+                    },
+                ],
+            },
+        });
+    });
+
+    render(<Trash user={baseUser} items={[]} syncedItems={[]} realtime={{ seq: 20, server_id: 'srv-trash' }} />);
+
+    expect(screen.getByText('missed-during-nav.txt')).toBeInTheDocument();
+    appRealtime.resetCursor();
 });

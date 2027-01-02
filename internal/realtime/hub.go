@@ -250,6 +250,7 @@ type Hub struct {
 	closed                bool
 	seq                   uint64
 	revokeGen             uint64
+	recoveryEpoch         uint64
 	folderRevokedAt       map[int64]map[int64]uint64
 	folderEditorRevokedAt map[int64]map[int64]uint64
 	userRevokedAt         map[int64]uint64
@@ -333,9 +334,19 @@ func (h *Hub) AudienceGen() uint64 {
 	return h.revokeGen
 }
 
+// RecoveryEpoch returns the current recovery epoch, which advances every time
+// RequestResyncAll invalidates cached stats and asks clients for a fresh snapshot.
+func (h *Hub) RecoveryEpoch() uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	return h.recoveryEpoch
+}
+
 // RequestResyncAll invalidates replay history, discards pending coalesced batches,
-// and signals all connected user and share WebSockets to perform a catch-up refresh
-// (for example, after recovering from a sync-engine event-stream outage).
+// advances the recovery epoch, and signals all connected user and share WebSockets
+// to perform a catch-up refresh (for example, after recovering from a sync-engine
+// event-stream outage).
 func (h *Hub) RequestResyncAll() {
 	h.mu.Lock()
 	if h.closed {
@@ -343,6 +354,7 @@ func (h *Hub) RequestResyncAll() {
 		return
 	}
 	h.seq++
+	h.recoveryEpoch++
 	h.history = h.history[:0]
 	for _, pending := range h.pendingFold {
 		if pending.timer != nil {

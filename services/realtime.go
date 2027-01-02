@@ -35,6 +35,119 @@ type engineWatcherState struct {
 	lastEngineUp        *bool
 }
 
+const (
+	webEchoTTL        = 30 * time.Second
+	webEchoMaxEntries = 256
+)
+
+type webEchoKey struct {
+	folderID int64
+	relPath  string
+}
+
+type webEchoRecord struct {
+	exists      bool
+	kind        string
+	size        int64
+	modTimeNano int64
+	recordedAt  time.Time
+}
+
+// webEchoTracker records recent web-originated file mutations so subsequent
+// Syncthing LocalChangeDetected / LocalIndexUpdated scans of the same write
+// omit remote-change toast summaries while still publishing entry updates.
+type webEchoTracker struct {
+	mu      sync.Mutex
+	entries map[webEchoKey]webEchoRecord
+}
+
+func newWebEchoTracker() *webEchoTracker {
+	return &webEchoTracker{
+		entries: make(map[webEchoKey]webEchoRecord),
+	}
+}
+
+func (t *webEchoTracker) pruneLocked(now time.Time) {
+	for k, rec := range t.entries {
+		if now.Sub(rec.recordedAt) > webEchoTTL {
+			delete(t.entries, k)
+		}
+	}
+	if len(t.entries) <= webEchoMaxEntries {
+		return
+	}
+	// Evict oldest entries if above cap.
+	for len(t.entries) > webEchoMaxEntries {
+		var oldestKey webEchoKey
+		var oldestTime time.Time
+		first := true
+		for k, rec := range t.entries {
+			if first || rec.recordedAt.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = rec.recordedAt
+				first = false
+			}
+		}
+		delete(t.entries, oldestKey)
+	}
+}
+
+func (t *webEchoTracker) record(folderID int64, upserts []storage.Entry, removed []string) {
+	if t == nil || (len(upserts) == 0 && len(removed) == 0) {
+		return
+	}
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.entries == nil {
+		t.entries = make(map[webEchoKey]webEchoRecord)
+	}
+	for _, e := range upserts {
+		t.entries[webEchoKey{folderID: folderID, relPath: e.Path}] = webEchoRecord{
+			exists:      true,
+			kind:        e.Kind,
+			size:        e.Size,
+			modTimeNano: e.ModifiedAt.UnixNano(),
+			recordedAt:  now,
+		}
+	}
+	for _, p := range removed {
+		t.entries[webEchoKey{folderID: folderID, relPath: p}] = webEchoRecord{
+			exists:     false,
+			recordedAt: now,
+		}
+	}
+	t.pruneLocked(now)
+}
+
+func (t *webEchoTracker) matchesAll(folderID int64, upserts []storage.Entry, removed []string) bool {
+	if t == nil || (len(upserts) == 0 && len(removed) == 0) {
+		return false
+	}
+	now := time.Now()
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if len(t.entries) == 0 {
+		return false
+	}
+	for _, e := range upserts {
+		rec, ok := t.entries[webEchoKey{folderID: folderID, relPath: e.Path}]
+		if !ok || now.Sub(rec.recordedAt) > webEchoTTL {
+			return false
+		}
+		if !rec.exists || rec.kind != e.Kind || rec.size != e.Size || rec.modTimeNano != e.ModifiedAt.UnixNano() {
+			return false
+		}
+	}
+	for _, p := range removed {
+		rec, ok := t.entries[webEchoKey{folderID: folderID, relPath: p}]
+		if !ok || now.Sub(rec.recordedAt) > webEchoTTL || rec.exists {
+			return false
+		}
+	}
+	return true
+}
+
 // OriginFromRequest extracts and sanitizes the per-tab client origin ID header.
 func OriginFromRequest(r *web.Request) string {
 	if r == nil {
@@ -118,6 +231,10 @@ func (s *Services) PublishFolderFilesChanged(
 	if s == nil || s.Realtime == nil {
 		return
 	}
+
+	// Capture recovery epoch before reading disk entries or cached folder stats so
+	// an in-flight publish cannot overwrite a fresh recovery snapshot.
+	recoveryEpoch := s.Realtime.RecoveryEpoch()
 
 	root, err := s.Box.FolderRoot(folder.DiskPath)
 	if err != nil {
@@ -231,7 +348,16 @@ func (s *Services) PublishFolderFilesChanged(
 		}
 	}
 
-	if summary == nil {
+	if origin != "" {
+		s.webEcho.record(folder.ID, primaryUpserts, removed)
+	} else if len(renames) == 0 && s.webEcho.matchesAll(folder.ID, primaryUpserts, removed) {
+		// Suppress remote-change toast summary when Syncthing scans a file state
+		// that was just written by a web request; keep the entry update itself.
+		summary = nil
+	} else if summary == nil {
+		summary = inferSummary(primaryUpserts, removed, renames)
+	}
+	if origin != "" && summary == nil {
 		summary = inferSummary(primaryUpserts, removed, renames)
 	}
 
@@ -239,7 +365,7 @@ func (s *Services) PublishFolderFilesChanged(
 	if len(viewers) == 0 {
 		return
 	}
-	s.Realtime.PublishFolderEntriesWithGen(viewers, audienceGen, origin, realtime.FolderEntriesPayload{
+	s.Realtime.PublishFolderEntriesWithGen(viewers, audienceGen, recoveryEpoch, origin, realtime.FolderEntriesPayload{
 		FolderID:       folder.ID,
 		FolderName:     folder.Name,
 		Upserts:        upserts,
@@ -251,6 +377,9 @@ func (s *Services) PublishFolderFilesChanged(
 		Summary:        summary,
 	})
 
+	if s.Realtime.RecoveryEpoch() != recoveryEpoch {
+		return
+	}
 	s.publishMatchingViewShares(ctx, folder, origin, upserts, removed, renames)
 }
 

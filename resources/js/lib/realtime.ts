@@ -672,12 +672,40 @@ export class RealtimeClient {
 /** Shared WebSocket client for authenticated browser sessions (/ws). */
 export const appRealtime = new RealtimeClient({ path: '/ws' });
 
-/** Subscribes to live messages on the authenticated /ws stream. */
-export function useRealtimeMessage(handler: MessageListener): void {
+export interface ReconcileMissedOptions {
+    cursor?: RealtimeCursor;
+    types: readonly RealtimeMessage['type'][];
+    reloadOnly: string[];
+}
+
+/** Subscribes to live messages on the authenticated /ws stream, optionally replaying
+ * any messages already consumed on the open socket after the page's snapshot cursor. */
+export function useRealtimeMessage(handler: MessageListener, reconcile?: ReconcileMissedOptions): void {
     const ref = useRef(handler);
     ref.current = handler;
+    const reconcileRef = useRef(reconcile);
+    reconcileRef.current = reconcile;
 
     useEffect(() => appRealtime.onMessage((msg) => ref.current(msg)), []);
+
+    const cursorSeq = reconcile?.cursor?.seq;
+    const cursorServer = reconcile?.cursor?.server_id;
+    useEffect(() => {
+        const cfg = reconcileRef.current;
+        if (!cfg?.cursor || cursorSeq === undefined || !cursorServer) {
+            return;
+        }
+        const missed = appRealtime.getMissedMessages(cfg.cursor);
+        if (missed.needsResync) {
+            router.reload({ only: [...cfg.reloadOnly, 'realtime'] });
+            return;
+        }
+        for (const msg of missed.messages) {
+            if (cfg.types.includes(msg.type)) {
+                ref.current(msg);
+            }
+        }
+    }, [cursorSeq, cursorServer]);
 }
 
 /** Subscribes to gap/restart catch-up signals on the authenticated /ws stream. */

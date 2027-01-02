@@ -14,7 +14,7 @@ import { DropdownMenuItem } from '@/components/ui/dropdown-menu';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { copyText } from '@/lib/clipboard';
 import { formatLastSeen, formatSince } from '@/lib/format';
-import { useRealtimeMessage } from '@/lib/realtime';
+import { type RealtimeCursor, useRealtimeMessage } from '@/lib/realtime';
 
 interface DeviceItem {
     id: number;
@@ -33,6 +33,7 @@ interface Props {
     devices: DeviceItem[];
     pairingCode?: string;
     macDownload?: string;
+    realtime?: RealtimeCursor;
 }
 
 /** Steps that few people need, behind their title. */
@@ -48,30 +49,37 @@ function Disclosure({ title, children }: { title: string; children: ReactNode })
     );
 }
 
-export default function Devices({ devices, pairingCode, macDownload }: Props) {
+export default function Devices({ devices, pairingCode, macDownload, realtime }: Props) {
     const [liveDevices, setLiveDevices] = useState(devices);
     const [copiedCode, setCopiedCode] = useState(false);
 
     useEffect(() => setLiveDevices(devices), [devices]);
 
-    useRealtimeMessage((msg) => {
-        if (msg.type !== 'devices.changed') {
-            return;
-        }
-        const { upserts = [], removed_ids: removedIds = [] } = msg.payload;
-        if (upserts.length === 0 && removedIds.length === 0) {
-            return;
-        }
-        const removedSet = new Set(removedIds);
-        setLiveDevices((prev) => {
-            const kept = prev.filter((item) => !removedSet.has(item.id));
-            const byId = new Map(kept.map((item) => [item.id, item]));
-            for (const d of upserts) {
-                byId.set(d.id, d);
+    useRealtimeMessage(
+        (msg) => {
+            if (msg.type !== 'devices.changed') {
+                return;
             }
-            return Array.from(byId.values()).sort((a, b) => a.id - b.id);
-        });
-    });
+            const { upserts = [], removed_ids: removedIds = [] } = msg.payload;
+            if (upserts.length === 0 && removedIds.length === 0) {
+                return;
+            }
+            const removedSet = new Set(removedIds);
+            setLiveDevices((prev) => {
+                const kept = prev.filter((item) => !removedSet.has(item.id));
+                const byId = new Map(kept.map((item) => [item.id, item]));
+                for (const d of upserts) {
+                    byId.set(d.id, d);
+                }
+                return Array.from(byId.values()).sort((a, b) => a.id - b.id);
+            });
+        },
+        {
+            cursor: realtime,
+            types: ['devices.changed'],
+            reloadOnly: ['devices'],
+        },
+    );
 
     const origin = window.location.origin;
     const deepLink = pairingCode

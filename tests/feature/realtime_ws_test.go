@@ -761,3 +761,73 @@ func TestEngineWatcherRecoveryResyncsSubscribers(t *testing.T) {
 		t.Fatalf("expected resync after recovery anchor, got %+v", resyncMsg)
 	}
 }
+
+func TestEngineLocalChangeSuppressesWebUploadToast(t *testing.T) {
+	live := newFastRealtimeApp(t, nil)
+	ownerCookies := setupOwnerLive(t, live, "Pat", "pat@family.local", "correct horse battery")
+
+	patRaw, _, err := dialWS(t, live.srv, "/ws", ownerCookies, live.srv.URL)
+	if err != nil {
+		t.Fatalf("pat ws dial: %v", err)
+	}
+	patWS := newWSClient(patRaw)
+	defer patWS.close()
+	_ = patWS.next(t, 2*time.Second)
+
+	appCtx := live.app.Context(t.Context())
+	folder, err := model.Query[models.Folder]().Find(appCtx, int64(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	root, err := live.svc.Box.FolderRoot(folder.DiskPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(root, "web-upload.txt")
+	if err := os.WriteFile(target, []byte("from browser"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Web upload publishes with origin="tab-web" and a summary.
+	live.svc.PublishFolderFilesChanged(appCtx, folder, "tab-web", []string{"web-upload.txt"}, nil, nil, &realtime.ChangeSummary{
+		Action: "added",
+		Count:  1,
+		Name:   "web-upload.txt",
+	})
+	webMsg := patWS.nextOfType(t, realtime.TypeFolderEntries, 2*time.Second)
+	if webMsg["origin"] != "tab-web" || webMsg["payload"].(map[string]any)["summary"] == nil {
+		t.Fatalf("expected web upload with origin and summary, got %+v", webMsg)
+	}
+
+	// 2. Syncthing scans the same write and emits LocalChangeDetected: entry update is
+	// still sent, but summary is omitted so no remote toast fires for the user's own upload.
+	if err := live.svc.HandleEngineEvents(appCtx, []engine.Event{{
+		Kind:     engine.EventFilesChanged,
+		FolderID: "skrin-1",
+		Paths:    []string{"web-upload.txt"},
+		Action:   "added",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	echoMsg := patWS.nextOfType(t, realtime.TypeFolderEntries, 2*time.Second)
+	if echoMsg["payload"].(map[string]any)["summary"] != nil {
+		t.Fatalf("expected nil summary for Syncthing echo of recent web upload, got %+v", echoMsg["payload"])
+	}
+
+	// 3. A later Mac edit changes the file content/size: summary MUST be included.
+	if err := os.WriteFile(target, []byte("edited on Mac with different size"), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := live.svc.HandleEngineEvents(appCtx, []engine.Event{{
+		Kind:     engine.EventFilesChanged,
+		FolderID: "skrin-1",
+		Paths:    []string{"web-upload.txt"},
+		Action:   "changed",
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	macMsg := patWS.nextOfType(t, realtime.TypeFolderEntries, 2*time.Second)
+	if macMsg["payload"].(map[string]any)["summary"] == nil {
+		t.Fatalf("expected non-nil summary for subsequent Mac edit, got %+v", macMsg["payload"])
+	}
+}

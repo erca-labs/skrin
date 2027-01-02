@@ -61,6 +61,7 @@ type Services struct {
 
 	sync          *syncReconcileState
 	engineWatcher *engineWatcherState
+	webEcho       *webEchoTracker
 	sessionMu     sync.RWMutex
 	sessionReader SessionReader
 }
@@ -130,6 +131,7 @@ func New(env *config.Env, _ *laravel.App) Services {
 		Realtime:        realtime.NewHub(realtime.Options{}),
 		sync:            &syncReconcileState{},
 		engineWatcher:   &engineWatcherState{},
+		webEcho:         newWebEchoTracker(),
 	}
 }
 
