@@ -333,6 +333,7 @@ func cmdRun(args []string) error {
 		OnCreate: func(name, kind, path string) error { return a.createFolder(ctx, name, kind, path) },
 		OnUnmap:  func(id int64) error { return a.unmapFolder(ctx, id) },
 		OnDelete: func(id int64) error { return a.deleteFolder(ctx, id) },
+		OnRetry:  func(id int64) error { return a.retryFolder(ctx, id) },
 	}
 
 	// The status API is optional: a busy port must not stop the backup.
@@ -423,6 +424,9 @@ func cmdRun(args []string) error {
 						p.State = normalizeSyncthingState(d.To)
 						state.progress[d.Folder] = p
 						changed = true
+						if p.State == "error" {
+							resyncFolders[d.Folder] = struct{}{} // to say why
+						}
 					}
 				case "FolderCompletion":
 					var d struct {

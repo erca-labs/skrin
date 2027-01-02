@@ -16,6 +16,7 @@ struct AgentFolder: Codable, Identifiable, Equatable {
     let needBytes: Int64?
     let needFiles: Int64?
     let syncErrors: Int64?
+    let problems: [FolderProblem]?
 
     var isSynced: Bool {
         !path.isEmpty
@@ -109,13 +110,21 @@ struct AgentFolder: Codable, Identifiable, Equatable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, kind, role, path, state, progress
+        case id, name, kind, role, path, state, progress, problems
         case folderID = "folder_id"
         case canDelete = "can_delete"
         case needBytes = "need_bytes"
         case needFiles = "need_files"
         case syncErrors = "sync_errors"
     }
+}
+
+/// Something in a folder that doesn't sync, and what to do about it. The path is within the folder,
+/// and empty if the folder itself is the problem.
+struct FolderProblem: Codable, Equatable {
+    let path: String
+    let message: String
+    let detail: String
 }
 
 struct FolderInspection: Codable, Equatable {
@@ -203,6 +212,8 @@ final class AgentController: ObservableObject {
     @Published var errorMessage: String?
     @Published var dismissedAgentError: String?
     @Published var showPairing: Bool = false
+    /// The folder whose problems the Folders window shows.
+    @Published var problemsFolder: AgentFolder?
     @Published var pairServer: String = ""
     @Published var pairCode: String = ""
     @Published var launchAtLogin: Bool = false
@@ -637,6 +648,19 @@ final class AgentController: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
+    /// Shows a file in Finder, or the closest folder there is if it isn't on this Mac.
+    func showInFinder(_ path: String, in folder: AgentFolder) {
+        var url = URL(fileURLWithPath: folder.path).appendingPathComponent(path)
+        if FileManager.default.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        while !FileManager.default.fileExists(atPath: url.path), url.path != "/" {
+            url.deleteLastPathComponent()
+        }
+        NSWorkspace.shared.open(url)
+    }
+
     func openFolderInBrowser(_ folder: AgentFolder) {
         let candidate = (status?.serverURL.isEmpty == false ? status?.serverURL : nil) ?? pairServer
         let base = candidate.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
@@ -706,6 +730,14 @@ final class AgentController: ObservableObject {
             endpoint: "api/folders/delete",
             body: ["id": id],
             fallbackError: "Could not delete folder."
+        )
+    }
+
+    func retryFolder(id: Int64) async -> Bool {
+        await sendFolderAction(
+            endpoint: "api/folders/retry",
+            body: ["id": id],
+            fallbackError: "Could not try again."
         )
     }
 
