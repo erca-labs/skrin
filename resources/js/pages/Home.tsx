@@ -1,6 +1,6 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
 import { FolderPlusIcon, LockIcon, PlusIcon, Trash2Icon, UsersIcon } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 
 import { EmptyState } from '@/components/EmptyState';
 import { EntryIcon } from '@/components/EntryIcon';
@@ -25,6 +25,7 @@ import { Input } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { formatBytes } from '@/lib/format';
+import { type RealtimeCursor, useRealtimeMessage, useRealtimeRevoked } from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
 
 interface FolderCard {
@@ -61,6 +62,7 @@ interface Props {
     notice?: string;
     /** Whether what the notice is about is in this person's Trash. */
     noticeInTrash?: boolean;
+    realtime?: RealtimeCursor;
 }
 
 function accessLabel(folder: FolderCard): string {
@@ -71,37 +73,270 @@ function accessLabel(folder: FolderCard): string {
     return folder.role === 'editor' ? 'Shared' : 'Shared, view only';
 }
 
-export default function Home({ folders, engineRunning = false, stats, notice, noticeInTrash = false }: Props) {
-    const storage = stats?.storage;
-    const conflictsCount = stats?.conflicts_count ?? 0;
+function sortFolderCards(items: FolderCard[]): FolderCard[] {
+    return [...items].sort((a, b) => {
+        if (a.kind !== b.kind) {
+            return a.kind === 'personal' ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
+    });
+}
+
+export default function Home({
+    folders,
+    engineRunning = false,
+    stats,
+    notice,
+    noticeInTrash = false,
+    realtime,
+}: Props) {
+    const [liveFolders, setLiveFolders] = useState(folders);
+    const [liveStats, setLiveStats] = useState(stats);
     const [liveEngine, setLiveEngine] = useState(engineRunning);
-    const [liveConflicts, setLiveConflicts] = useState(conflictsCount);
+    const [liveConflicts, setLiveConflicts] = useState(stats?.conflicts_count ?? 0);
     const [createOpen, setCreateOpen] = useState(false);
     const [trashFolder, setTrashFolder] = useState<FolderCard | null>(null);
+    const statsReloadingRef = useRef(false);
+    const pendingReloadCountRef = useRef(0);
+    const appliedStatsRef = useRef<Props['stats'] | undefined>(undefined);
+    const pendingSizesRef = useRef<Map<string, number>>(new Map());
+    const pendingRemovedRef = useRef<Set<string>>(new Set());
+    const pendingConflictsRef = useRef<number | null>(null);
 
-    useEffect(() => setLiveEngine(engineRunning), [engineRunning]);
-    useEffect(() => setLiveConflicts(conflictsCount), [conflictsCount]);
+    const clearPendingStats = useCallback(() => {
+        pendingSizesRef.current.clear();
+        pendingRemovedRef.current.clear();
+        pendingConflictsRef.current = null;
+    }, []);
+
+    const reconcileStats = useCallback(
+        (base: Props['stats']) => {
+            let nextStats = base;
+            const nextConflicts = pendingConflictsRef.current ?? base?.conflicts_count ?? 0;
+
+            if (nextStats) {
+                const nextSizes = { ...nextStats.sizes };
+                let touched = false;
+                for (const id of pendingRemovedRef.current) {
+                    if (id in nextSizes) {
+                        delete nextSizes[id];
+                        touched = true;
+                    }
+                }
+                for (const [id, bytes] of pendingSizesRef.current) {
+                    if (!pendingRemovedRef.current.has(id)) {
+                        nextSizes[id] = bytes;
+                        touched = true;
+                    }
+                }
+                if (touched || pendingConflictsRef.current !== null) {
+                    const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                    nextStats = {
+                        ...nextStats,
+                        sizes: nextSizes,
+                        conflicts_count: nextConflicts,
+                        storage: { ...nextStats.storage, total_bytes: total },
+                    };
+                }
+            }
+
+            statsReloadingRef.current = false;
+            clearPendingStats();
+            appliedStatsRef.current = base;
+            setLiveStats(nextStats);
+            setLiveConflicts(nextConflicts);
+        },
+        [clearPendingStats],
+    );
+
+    const reloadStats = useCallback(() => {
+        statsReloadingRef.current = true;
+        clearPendingStats();
+        appliedStatsRef.current = undefined;
+        router.reload({
+            only: ['stats'],
+            onSuccess: (page) => {
+                if (statsReloadingRef.current) {
+                    const nextProps = page.props as Partial<Props>;
+                    reconcileStats(nextProps.stats);
+                }
+            },
+            onFinish: () => {
+                if (pendingReloadCountRef.current <= 1) {
+                    pendingReloadCountRef.current = 0;
+                    statsReloadingRef.current = false;
+                    clearPendingStats();
+                }
+            },
+        });
+    }, [clearPendingStats, reconcileStats]);
 
     useEffect(() => {
-        const timer = window.setInterval(() => {
-            void fetch('/status', { headers: { Accept: 'application/json' } })
-                .then((res) => (res.ok ? res.json() : null))
-                .then((data: { engine_running?: boolean; conflicts_count?: number } | null) => {
-                    if (!data) {
-                        return;
-                    }
-                    if (typeof data.engine_running === 'boolean') {
-                        setLiveEngine(data.engine_running);
-                    }
-                    if (typeof data.conflicts_count === 'number') {
-                        setLiveConflicts(data.conflicts_count);
-                    }
-                })
-                .catch(() => undefined);
-        }, 30_000);
+        if (typeof router.on !== 'function') {
+            return;
+        }
+        const isHomeGet = (visit: { method: string; url: URL; prefetch?: boolean }) =>
+            visit.method === 'get' && visit.url.pathname === '/' && !visit.prefetch;
+        const stopBefore = router.on('before', ({ detail: { visit } }) => {
+            if (isHomeGet(visit)) {
+                pendingReloadCountRef.current += 1;
+                if (!statsReloadingRef.current) {
+                    statsReloadingRef.current = true;
+                    clearPendingStats();
+                    appliedStatsRef.current = undefined;
+                }
+            }
+        });
+        const stopFinish = router.on('finish', ({ detail: { visit } }) => {
+            if (isHomeGet(visit) && pendingReloadCountRef.current > 0) {
+                pendingReloadCountRef.current -= 1;
+                if (pendingReloadCountRef.current === 0) {
+                    statsReloadingRef.current = false;
+                    clearPendingStats();
+                }
+            }
+        });
+        return () => {
+            stopBefore();
+            stopFinish();
+        };
+    }, [clearPendingStats]);
 
-        return () => window.clearInterval(timer);
-    }, []);
+    useEffect(() => setLiveFolders(folders), [folders]);
+    useEffect(() => {
+        if (stats === appliedStatsRef.current) {
+            return;
+        }
+        if (statsReloadingRef.current) {
+            reconcileStats(stats);
+            return;
+        }
+        clearPendingStats();
+        appliedStatsRef.current = stats;
+        setLiveStats(stats);
+        setLiveConflicts(stats?.conflicts_count ?? 0);
+    }, [stats, clearPendingStats, reconcileStats]);
+    useEffect(() => setLiveEngine(engineRunning), [engineRunning]);
+
+    useRealtimeMessage(
+        (msg) => {
+            if (msg.type === 'engine.status') {
+                if (typeof msg.payload.engine_running === 'boolean') {
+                    setLiveEngine(msg.payload.engine_running);
+                }
+                if (typeof msg.payload.conflicts_count === 'number') {
+                    if (statsReloadingRef.current) {
+                        pendingConflictsRef.current = msg.payload.conflicts_count;
+                    }
+                    setLiveConflicts(msg.payload.conflicts_count);
+                }
+                return;
+            }
+
+            if (msg.type === 'conflicts.changed') {
+                if (typeof msg.payload.total_conflicts === 'number') {
+                    if (statsReloadingRef.current) {
+                        pendingConflictsRef.current = msg.payload.total_conflicts;
+                    }
+                    setLiveConflicts(msg.payload.total_conflicts);
+                }
+                return;
+            }
+
+            if (msg.type === 'folders.changed') {
+                const { action, folder, folder_id } = msg.payload;
+                if (action === 'upsert' && folder) {
+                    const existed = liveFolders.some((item) => item.id === folder.id);
+                    setLiveFolders((prev) => {
+                        const exists = prev.some((item) => item.id === folder.id);
+                        const next = exists
+                            ? prev.map((item) => (item.id === folder.id ? folder : item))
+                            : [...prev, folder];
+                        return sortFolderCards(next);
+                    });
+                    if (!existed) {
+                        reloadStats();
+                    }
+                } else if (action === 'remove') {
+                    const idKey = String(folder_id);
+                    if (statsReloadingRef.current) {
+                        pendingRemovedRef.current.add(idKey);
+                        pendingSizesRef.current.delete(idKey);
+                    }
+                    setLiveFolders((prev) => prev.filter((item) => item.id !== folder_id));
+                    setLiveStats((prev) => {
+                        if (!prev) {
+                            return prev;
+                        }
+                        const nextSizes = { ...prev.sizes };
+                        delete nextSizes[idKey];
+                        const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                        return {
+                            ...prev,
+                            sizes: nextSizes,
+                            storage: { ...prev.storage, total_bytes: total },
+                        };
+                    });
+                    reloadStats();
+                }
+                return;
+            }
+
+            if (msg.type === 'folder.entries' && typeof msg.payload.folder_bytes === 'number') {
+                const folderId = String(msg.payload.folder_id);
+                const nextBytes = msg.payload.folder_bytes;
+                if (statsReloadingRef.current) {
+                    pendingRemovedRef.current.delete(folderId);
+                    pendingSizesRef.current.set(folderId, nextBytes);
+                }
+                setLiveStats((prev) => {
+                    if (!prev) {
+                        return prev;
+                    }
+                    const nextSizes = { ...prev.sizes, [folderId]: nextBytes };
+                    const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                    return {
+                        ...prev,
+                        sizes: nextSizes,
+                        storage: { ...prev.storage, total_bytes: total },
+                    };
+                });
+            }
+        },
+        {
+            cursor: realtime,
+            types: ['engine.status', 'conflicts.changed', 'folders.changed', 'folder.entries'],
+            reloadOnly: ['folders', 'stats', 'engineRunning'],
+        },
+    );
+
+    useRealtimeRevoked((payload) => {
+        if (payload.scope === 'folder' && payload.folder_id !== undefined) {
+            const removedId = payload.folder_id;
+            const idKey = String(removedId);
+            if (statsReloadingRef.current) {
+                pendingRemovedRef.current.add(idKey);
+                pendingSizesRef.current.delete(idKey);
+            }
+            setLiveFolders((prev) => prev.filter((item) => item.id !== removedId));
+            setLiveStats((prev) => {
+                if (!prev) {
+                    return prev;
+                }
+                const nextSizes = { ...prev.sizes };
+                delete nextSizes[idKey];
+                const total = Object.values(nextSizes).reduce((sum, n) => sum + n, 0);
+                return {
+                    ...prev,
+                    sizes: nextSizes,
+                    storage: { ...prev.storage, total_bytes: total },
+                };
+            });
+            reloadStats();
+        }
+    });
+
+    const storage = liveStats?.storage;
 
     return (
         <>
@@ -198,7 +433,7 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                 </Alert>
             )}
 
-            {folders.length === 0 ? (
+            {liveFolders.length === 0 ? (
                 <EmptyState icon={FolderPlusIcon} title="No folders yet">
                     Create one to start adding files.
                 </EmptyState>
@@ -215,8 +450,8 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                         </TableRow>
                     </TableHeader>
                     <TableBody>
-                        {folders.map((folder) => {
-                            const size = stats?.sizes[folder.id];
+                        {liveFolders.map((folder) => {
+                            const size = liveStats?.sizes[folder.id];
 
                             return (
                                 <TableRow key={folder.id} onClick={clickRowMain} interactive>

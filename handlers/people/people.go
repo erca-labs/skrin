@@ -16,6 +16,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/accounts"
+	"app/internal/realtime"
 	"app/internal/storage"
 	"app/models"
 	"app/services"
@@ -197,7 +198,7 @@ func Block(r *web.Request) *web.Response {
 		return res
 	}
 	syncPeople(r)
-	services.From(r).DisconnectAgentUser(person.ID)
+	services.From(r).PublishUserRevoked(r, person.ID, realtime.ReasonAccountBlocked)
 
 	r.Session().Flash("notice", "Blocked "+person.Name+". They're signed out everywhere, their devices stopped syncing, and their links are paused.")
 
@@ -235,7 +236,7 @@ func Destroy(r *web.Request) *web.Response {
 		return res
 	}
 	syncPeople(r)
-	services.From(r).DisconnectAgentUser(person.ID)
+	services.From(r).PublishUserRevoked(r, person.ID, realtime.ReasonAccountRemoved)
 
 	r.Session().Flash("notice", "Removed "+person.Name+". You can undo this for 30 days.")
 

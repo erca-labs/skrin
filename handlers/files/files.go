@@ -24,6 +24,7 @@ import (
 	"app/accounts"
 	"app/internal/pictures"
 	"app/internal/previews"
+	"app/internal/realtime"
 	"app/internal/storage"
 	"app/internal/zipdownload"
 	"app/models"
@@ -353,15 +354,23 @@ func MakeDir(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	box := services.From(r).Box
+	svc := services.From(r)
+	box := svc.Box
 	root, err := box.FolderRoot(access.Folder.DiskPath)
 	if err != nil {
 		return web.Fail(err)
 	}
 
-	if _, err := box.MakeDir(root, input.Dir, input.Name); err != nil {
+	created, err := box.MakeDir(root, input.Dir, input.Name)
+	if err != nil {
 		return mapStorageError("name", err)
 	}
+
+	svc.PublishFolderFilesChanged(r, access.Folder, services.OriginFromRequest(r), []string{created}, nil, nil, &realtime.ChangeSummary{
+		Action: "added",
+		Count:  1,
+		Name:   path.Base(created),
+	})
 
 	return web.Back()
 }
@@ -377,7 +386,8 @@ func Rename(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	box := services.From(r).Box
+	svc := services.From(r)
+	box := svc.Box
 	root, err := box.FolderRoot(access.Folder.DiskPath)
 	if err != nil {
 		return web.Fail(err)
@@ -387,9 +397,27 @@ func Rename(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	oldPath := storage.CleanExact(input.Path)
 	renamed, err := box.Rename(root, input.Path, input.Name, trashed...)
 	if err != nil {
 		return mapStorageError("name", err)
+	}
+
+	if renamed != oldPath {
+		svc.PublishFolderFilesChanged(
+			r,
+			access.Folder,
+			services.OriginFromRequest(r),
+			[]string{renamed},
+			[]string{oldPath},
+			[]realtime.RenameDelta{{From: oldPath, To: renamed}},
+			&realtime.ChangeSummary{
+				Action: "renamed",
+				Count:  1,
+				Name:   path.Base(oldPath),
+				ToName: path.Base(renamed),
+			},
+		)
 	}
 
 	return backFrom(r, access.Folder.ID, input.Path, renamed)
@@ -406,7 +434,8 @@ func Move(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	box := services.From(r).Box
+	svc := services.From(r)
+	box := svc.Box
 	root, err := box.FolderRoot(access.Folder.DiskPath)
 	if err != nil {
 		return web.Fail(err)
@@ -420,9 +449,27 @@ func Move(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
+	oldPath := storage.CleanExact(input.Path)
 	moved, err := box.Move(root, input.Path, input.TargetDir, trashed...)
 	if err != nil {
 		return mapStorageError("target_dir", err)
+	}
+
+	if moved != oldPath {
+		svc.PublishFolderFilesChanged(
+			r,
+			access.Folder,
+			services.OriginFromRequest(r),
+			[]string{moved},
+			[]string{oldPath},
+			[]realtime.RenameDelta{{From: oldPath, To: moved}},
+			&realtime.ChangeSummary{
+				Action: "moved",
+				Count:  1,
+				Name:   path.Base(oldPath),
+				ToName: path.Base(moved),
+			},
+		)
 	}
 
 	return backFrom(r, access.Folder.ID, input.Path, moved)
@@ -454,7 +501,7 @@ func Trash(r *web.Request) *web.Response {
 	if storage.HasHiddenPart(cleaned) {
 		return mapStorageError("path", storage.ErrInvalidPath)
 	}
-	name, err := trashOne(r, access, root, cleaned)
+	item, err := trashOne(r, access, root, cleaned)
 	if err != nil {
 		if errors.Is(err, errTrashRecord) {
 			return web.Fail(err)
@@ -463,7 +510,16 @@ func Trash(r *web.Request) *web.Response {
 		return mapStorageError("path", err)
 	}
 
-	r.Session().Flash("notice", "Moved "+name+" to Trash.")
+	svc := services.From(r)
+	origin := services.OriginFromRequest(r)
+	svc.PublishFolderFilesChanged(r, access.Folder, origin, nil, []string{cleaned}, nil, &realtime.ChangeSummary{
+		Action: "removed",
+		Count:  1,
+		Name:   item.Name,
+	})
+	svc.PublishTrashItemAdded(r, access.Folder, item, origin)
+
+	r.Session().Flash("notice", "Moved "+item.Name+" to Trash.")
 
 	return backFrom(r, access.Folder.ID, cleaned, "")
 }
@@ -495,11 +551,11 @@ var errTrashRecord = errors.New("could not record the trashed item")
 
 // trashOne moves one cleaned path to Trash and records it, putting it back if
 // the record can't be saved.
-func trashOne(r *web.Request, access accounts.AccessibleFolder, root, cleaned string) (string, error) {
+func trashOne(r *web.Request, access accounts.AccessibleFolder, root, cleaned string) (models.TrashItem, error) {
 	box := services.From(r).Box
 	key, name, kind, size, err := box.MoveToTrash(root, cleaned)
 	if err != nil {
-		return "", err
+		return models.TrashItem{}, err
 	}
 
 	item := models.TrashItem{
@@ -516,10 +572,10 @@ func trashOne(r *web.Request, access accounts.AccessibleFolder, root, cleaned st
 		// Roll back the file move if persisting metadata fails.
 		_, _ = box.RestoreFromTrash(root, key, cleaned)
 
-		return "", errors.Join(errTrashRecord, err)
+		return models.TrashItem{}, errors.Join(errTrashRecord, err)
 	}
 
-	return name, nil
+	return item, nil
 }
 
 func loadFolder(r *web.Request, requireEdit bool) (accounts.AccessibleFolder, bool, *web.Response) {

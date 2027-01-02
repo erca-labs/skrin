@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/accounts"
+	"app/internal/realtime"
 	"app/internal/storage"
 	"app/models"
 	"app/services"
@@ -194,7 +196,8 @@ func RestoreFolder(r *web.Request) *web.Response {
 			slog.WarnContext(r, "syncthing could not restore a folder", "folder", accounts.FolderKey(folder.ID), "error", err)
 		}
 	}
-	svc.NotifyAgentFolder(r, folder)
+	folder.DeletedAt = nil
+	svc.PublishFolderRestored(r, folder, services.OriginFromRequest(r))
 
 	r.Session().Flash("notice", "Restored folder "+folder.Name+".")
 
@@ -232,6 +235,9 @@ func DestroyFolder(r *web.Request) *web.Response {
 
 	if err := model.Delete(r, &folder); err != nil {
 		return web.Fail(err)
+	}
+	if folder.OwnerID != nil {
+		svc.PublishTrashFolderDestroyed(*folder.OwnerID, folder.ID, services.OriginFromRequest(r))
 	}
 
 	return web.RedirectRoute("trash")
@@ -284,6 +290,15 @@ func Restore(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	svc := services.From(r)
+	origin := services.OriginFromRequest(r)
+	svc.PublishFolderFilesChanged(r, folder, origin, []string{restoredRel}, nil, nil, &realtime.ChangeSummary{
+		Action: "added",
+		Count:  1,
+		Name:   path.Base(restoredRel),
+	})
+	svc.PublishTrashItemRemoved(r, folder, item.ID, origin)
+
 	r.Session().Flash("notice", "Restored to "+restoredRel+".")
 
 	return web.RedirectRoute("trash")
@@ -312,18 +327,21 @@ func Destroy(r *web.Request) *web.Response {
 	if err := model.Delete(r, &item); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishTrashItemRemoved(r, folder, item.ID, services.OriginFromRequest(r))
 
 	return web.RedirectRoute("trash")
 }
 
 // RestoreSynced brings back a file that was deleted on a synced Mac.
 func RestoreSynced(r *web.Request) *web.Response {
-	root, res := loadSyncedRoot(r)
+	folder, root, res := loadSyncedFolder(r)
 	if res != nil {
 		return res
 	}
 
-	restored, err := services.From(r).Box.RestoreDeleted(root, syncedPath(r))
+	origPath := syncedPath(r)
+	svc := services.From(r)
+	restored, err := svc.Box.RestoreDeleted(root, origPath)
 	if err != nil {
 		if errors.Is(err, storage.ErrInvalidPath) || errors.Is(err, fs.ErrNotExist) {
 			return web.Abort(http.StatusNotFound)
@@ -332,6 +350,15 @@ func RestoreSynced(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
+	origin := services.OriginFromRequest(r)
+	svc.PublishFolderFilesChanged(r, folder, origin, []string{restored}, nil, nil, &realtime.ChangeSummary{
+		Action: "added",
+		Count:  1,
+		Name:   path.Base(restored),
+	})
+	svc.PublishSyncedTrashRemoved(r, folder, origPath, origin)
+	svc.PublishVersionsAndSyncedTrash(r, folder, origin)
+
 	r.Session().Flash("notice", "Restored to "+restored+".")
 
 	return web.RedirectRoute("trash")
@@ -339,18 +366,24 @@ func RestoreSynced(r *web.Request) *web.Response {
 
 // DestroySynced deletes every copy of a file that was deleted on a synced Mac.
 func DestroySynced(r *web.Request) *web.Response {
-	root, res := loadSyncedRoot(r)
+	folder, root, res := loadSyncedFolder(r)
 	if res != nil {
 		return res
 	}
 
-	if err := services.From(r).Box.DeleteVersions(root, syncedPath(r)); err != nil {
+	origPath := syncedPath(r)
+	svc := services.From(r)
+	if err := svc.Box.DeleteVersions(root, origPath); err != nil {
 		if errors.Is(err, storage.ErrInvalidPath) {
 			return web.Abort(http.StatusNotFound)
 		}
 
 		return web.Fail(err)
 	}
+
+	origin := services.OriginFromRequest(r)
+	svc.PublishSyncedTrashRemoved(r, folder, origPath, origin)
+	svc.PublishVersionsAndSyncedTrash(r, folder, origin)
 
 	return web.RedirectRoute("trash")
 }
@@ -361,32 +394,32 @@ func syncedPath(r *web.Request) string {
 	return r.URL.Query().Get("path")
 }
 
-// loadSyncedRoot finds where the folder in the address is on disk, for its editors only.
-func loadSyncedRoot(r *web.Request) (string, *web.Response) {
+// loadSyncedFolder finds the folder in the address and where it is on disk, for its editors only.
+func loadSyncedFolder(r *web.Request) (models.Folder, string, *web.Response) {
 	folderID, err := r.PathInt("folder")
 	if err != nil {
-		return "", web.Abort(http.StatusNotFound)
+		return models.Folder{}, "", web.Abort(http.StatusNotFound)
 	}
 	access, err := accounts.FindAccessibleFolder(r, models.CurrentUser(r), folderID)
 	if err != nil {
 		if _, ok := errors.AsType[*db.NotFoundError](err); ok {
-			return "", web.Abort(http.StatusNotFound)
+			return models.Folder{}, "", web.Abort(http.StatusNotFound)
 		}
 		if errors.Is(err, accounts.ErrForbidden) {
-			return "", web.Abort(http.StatusForbidden)
+			return models.Folder{}, "", web.Abort(http.StatusForbidden)
 		}
 
-		return "", web.Fail(err)
+		return models.Folder{}, "", web.Fail(err)
 	}
 	if !access.CanEdit() {
-		return "", web.Abort(http.StatusForbidden)
+		return models.Folder{}, "", web.Abort(http.StatusForbidden)
 	}
 	root, err := services.From(r).Box.FolderRoot(access.Folder.DiskPath)
 	if err != nil {
-		return "", web.Fail(err)
+		return models.Folder{}, "", web.Fail(err)
 	}
 
-	return root, nil
+	return access.Folder, root, nil
 }
 
 func loadEditableItem(r *web.Request) (models.TrashItem, models.Folder, bool, *web.Response) {

@@ -64,9 +64,18 @@ import { downloadSelection } from '@/lib/downloadSelection';
 import { formatBytes, formatUpdated } from '@/lib/format';
 import { useMediaQuery } from '@/lib/mediaQuery';
 import { useCloseOnBack } from '@/lib/navigation';
+import {
+    appRealtime,
+    type FolderEntriesPayload,
+    type RealtimeCursor,
+    type RenameDelta,
+    useRealtimeMessage,
+    useRealtimeRevoked,
+} from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
 import { useSelection } from '@/lib/selection';
 import { savedSorting, saveSorting, sortItems, type Sorting } from '@/lib/sorting';
+import { pushToast } from '@/lib/toast';
 import { type PickedFile, readDropped, takeDropped } from '@/lib/pickedFiles';
 import { folderRequests, folderUploadQueue, useRefreshAfterUploads, useUploadItems } from '@/lib/uploadQueue';
 import { cn } from '@/lib/utils';
@@ -127,6 +136,7 @@ interface Props {
     allUsers?: UserOption[] | null;
     pendingInvites?: PendingInviteItem[] | null;
     inviteUrl?: string;
+    realtime?: RealtimeCursor;
 }
 
 /** What the server flashes after moving or trashing several items, or says when it sent no download. */
@@ -147,6 +157,76 @@ function isBulkResult(value: unknown): value is BulkResult {
 /** Matches how the server reads a destination path. */
 function parentDir(path: string): string {
     return path.split('/').slice(0, -1).join('/');
+}
+
+function remapPathByRenames(targetPath: string, renames: RenameDelta[]): string | null {
+    let current = targetPath;
+    let changed = false;
+    for (const rn of renames) {
+        if (current === rn.from) {
+            current = rn.to;
+            changed = true;
+        } else if (current.startsWith(`${rn.from}/`)) {
+            current = `${rn.to}${current.slice(rn.from.length)}`;
+            changed = true;
+        }
+    }
+    return changed ? current : null;
+}
+
+function isPathOrAncestorRemoved(targetPath: string, removed: string[]): boolean {
+    return removed.some((p) => targetPath === p || targetPath.startsWith(`${p}/`));
+}
+
+function sortEntriesByName(items: Entry[]): Entry[] {
+    return items.sort((a, b) => {
+        if (a.kind !== b.kind) {
+            return a.kind === 'dir' ? -1 : 1;
+        }
+        return a.name.localeCompare(b.name, 'sv', { numeric: true, sensitivity: 'base' });
+    });
+}
+
+function applyEntriesDelta(current: Entry[], currentPath: string, payload: FolderEntriesPayload): Entry[] {
+    const upserts = (payload.upserts ?? []).filter((entry) => parentDir(entry.path) === currentPath);
+    const removed = (payload.removed ?? []).filter((p) => parentDir(p) === currentPath);
+    if (upserts.length === 0 && removed.length === 0) {
+        return current;
+    }
+    const removedSet = new Set(removed);
+    const kept = current.filter((item) => !removedSet.has(item.path));
+    const byPath = new Map(kept.map((item) => [item.path, item]));
+    for (const entry of upserts) {
+        byPath.set(entry.path, entry);
+    }
+    return sortEntriesByName(Array.from(byPath.values()));
+}
+
+function applySizesDelta(
+    current: { total: number; dirs: Record<string, number> } | undefined,
+    currentPath: string,
+    payload: FolderEntriesPayload,
+): { total: number; dirs: Record<string, number> } | undefined {
+    const dirSizes = payload.dir_sizes;
+    if (!dirSizes) {
+        return current;
+    }
+    const nextTotal = currentPath in dirSizes ? dirSizes[currentPath] : current?.total;
+    if (nextTotal === undefined) {
+        return current;
+    }
+    const nextDirs = { ...current?.dirs };
+    for (const p of payload.removed ?? []) {
+        if (parentDir(p) === currentPath) {
+            delete nextDirs[p];
+        }
+    }
+    for (const [dirPath, bytes] of Object.entries(dirSizes)) {
+        if (dirPath !== '' && parentDir(dirPath) === currentPath) {
+            nextDirs[dirPath] = bytes;
+        }
+    }
+    return { total: nextTotal, dirs: nextDirs };
 }
 
 /** True when a keyboard shortcut should leave the key to a text field or an open dialog. */
@@ -261,8 +341,17 @@ export default function Folder({
     allUsers = null,
     pendingInvites = null,
     inviteUrl,
+    realtime,
 }: Props) {
-    const canEdit = role === 'editor';
+    const [liveRole, setLiveRole] = useState(role);
+    const [liveEntries, setLiveEntries] = useState(entries);
+    const [liveSizes, setLiveSizes] = useState(sizes);
+    const [previewNotice, setPreviewNotice] = useState<string | null>(null);
+    const [previewRevision, setPreviewRevision] = useState(0);
+    const reloadingRef = useRef(false);
+    const pendingReloadCountRef = useRef(0);
+    const pendingDeltasRef = useRef<{ seq?: number; payload: FolderEntriesPayload }[]>([]);
+    const canEdit = liveRole === 'editor';
     const [view, setView] = useState<ViewMode>(savedView);
     const [sorting, setSorting] = useState<Sorting>(savedSorting);
     // Kept with this page in the browser's history, so the search is still there after opening a match and going back.
@@ -308,6 +397,176 @@ export default function Folder({
     const [dragging, setDragging] = useState(false);
     const dragDepthRef = useRef(0);
 
+    useEffect(() => setLiveRole(role), [role]);
+    useEffect(() => {
+        let nextEntries = entries;
+        let nextSizes = sizes;
+        let nextRole: 'viewer' | 'editor' | null = null;
+        const appliedSeqs = new Set<number>();
+
+        const missed = appRealtime.getMissedMessages(realtime);
+        if (missed.needsResync) {
+            router.reload({ only: ['entries', 'sizes', 'realtime'] });
+        } else {
+            for (const msg of missed.messages) {
+                if (msg.type === 'folder.entries' && msg.payload.folder_id === folder.id) {
+                    nextEntries = applyEntriesDelta(nextEntries, currentPath, msg.payload);
+                    nextSizes = applySizesDelta(nextSizes, currentPath, msg.payload);
+                    if (typeof msg.seq === 'number') {
+                        appliedSeqs.add(msg.seq);
+                    }
+                } else if (
+                    msg.type === 'folders.changed' &&
+                    msg.payload.folder_id === folder.id &&
+                    msg.payload.action === 'upsert' &&
+                    msg.payload.folder
+                ) {
+                    nextRole = msg.payload.folder.role;
+                }
+            }
+        }
+
+        if (pendingDeltasRef.current.length > 0) {
+            for (const item of pendingDeltasRef.current) {
+                if (item.seq !== undefined && appliedSeqs.has(item.seq)) {
+                    continue;
+                }
+                if (item.payload.folder_id === folder.id) {
+                    nextEntries = applyEntriesDelta(nextEntries, currentPath, item.payload);
+                    nextSizes = applySizesDelta(nextSizes, currentPath, item.payload);
+                }
+            }
+            pendingDeltasRef.current = [];
+        }
+
+        setLiveEntries(nextEntries);
+        setLiveSizes(nextSizes);
+        if (nextRole !== null) {
+            setLiveRole(nextRole);
+        }
+    }, [entries, sizes, folder.id, currentPath, realtime]);
+
+    useEffect(() => {
+        if (typeof router.on !== 'function') {
+            return;
+        }
+        const isThisFolderGet = (visit: { method: string; url: URL; prefetch?: boolean }) =>
+            visit.method === 'get' && visit.url.pathname === `/folders/${folder.id}` && !visit.prefetch;
+        const stopBefore = router.on('before', ({ detail: { visit } }) => {
+            if (isThisFolderGet(visit)) {
+                pendingReloadCountRef.current += 1;
+                if (!reloadingRef.current) {
+                    reloadingRef.current = true;
+                    pendingDeltasRef.current = [];
+                }
+            }
+        });
+        const stopFinish = router.on('finish', ({ detail: { visit } }) => {
+            if (isThisFolderGet(visit) && pendingReloadCountRef.current > 0) {
+                pendingReloadCountRef.current -= 1;
+                if (pendingReloadCountRef.current === 0) {
+                    reloadingRef.current = false;
+                    pendingDeltasRef.current = [];
+                }
+            }
+        });
+        return () => {
+            stopBefore();
+            stopFinish();
+        };
+    }, [folder.id]);
+
+    useRealtimeMessage((msg) => {
+        if (msg.type === 'folders.changed') {
+            if (msg.payload.folder_id === folder.id && msg.payload.action === 'upsert' && msg.payload.folder) {
+                setLiveRole(msg.payload.folder.role);
+            }
+            return;
+        }
+
+        if (msg.type !== 'folder.entries' || msg.payload.folder_id !== folder.id) {
+            return;
+        }
+
+        if (reloadingRef.current) {
+            pendingDeltasRef.current.push({ seq: msg.seq, payload: msg.payload });
+        }
+
+        const { upserts = [], removed = [], renames = [] } = msg.payload;
+        const upsertByPath = new Map(upserts.map((entry) => [entry.path, entry]));
+
+        // Follow renames or handle deletion of the currently open directory.
+        if (currentPath) {
+            const nextDir = remapPathByRenames(currentPath, renames);
+            if (nextDir) {
+                router.visit(folderHref(folder.id, nextDir), { replace: true });
+                return;
+            }
+            for (const p of removed) {
+                if (currentPath === p || currentPath.startsWith(`${p}/`)) {
+                    pushToast({ message: 'This folder was removed.' });
+                    router.visit(folderHref(folder.id, parentDir(p)), { replace: true });
+                    return;
+                }
+            }
+        }
+
+        // Patch current directory entries and sizes in place without reloading.
+        setLiveEntries((prev) => applyEntriesDelta(prev, currentPath, msg.payload));
+        setLiveSizes((prev) => applySizesDelta(prev, currentPath, msg.payload));
+
+        // Keep open preview and file panel accurate when the file or an ancestor directory
+        // is renamed, modified, or deleted (including recursive search results).
+        if (previewItem) {
+            const renamedTo = remapPathByRenames(previewItem.path, renames);
+            if (renamedTo) {
+                const target = upsertByPath.get(renamedTo);
+                if (target) {
+                    setPreviewItem(target);
+                } else {
+                    const nextName = renamedTo.split('/').pop() ?? previewItem.name;
+                    setPreviewItem({ ...previewItem, path: renamedTo, name: nextName });
+                }
+            } else if (isPathOrAncestorRemoved(previewItem.path, removed)) {
+                setPreviewItem(null);
+                setPreviewNotice(`${previewItem.name} was removed.`);
+                pushToast({ message: `${previewItem.name} was removed.` });
+            } else {
+                const updated = upsertByPath.get(previewItem.path);
+                if (updated) {
+                    setPreviewItem(updated);
+                    setPreviewRevision((rev) => rev + 1);
+                }
+            }
+        }
+
+        setOpenFile((current) => {
+            if (!current) {
+                return null;
+            }
+            const renamedTo = remapPathByRenames(current.path, renames);
+            if (renamedTo) {
+                return { ...current, path: renamedTo };
+            }
+            if (isPathOrAncestorRemoved(current.path, removed)) {
+                return null;
+            }
+            return current;
+        });
+
+        // Keep active search results fresh when a remote change lands.
+        if (filter.trim()) {
+            setSearchVersion((v) => v + 1);
+        }
+    });
+
+    useRealtimeRevoked((payload) => {
+        if (payload.scope === 'folder' && payload.folder_id === folder.id) {
+            setPreviewItem(null);
+            setOpenFile(null);
+        }
+    });
+
     // Hundreds of files can finish within seconds: reload the listing at most every
     // second and a half while they do, and once after the last.
     useRefreshAfterUploads(
@@ -316,7 +575,7 @@ export default function Folder({
         () => {
             router.flushAll();
             // Before the first count, asking for sizes would hold up the new file.
-            router.reload({ only: sizes ? ['entries', 'sizes'] : ['entries'] });
+            router.reload({ only: liveSizes ? ['entries', 'sizes'] : ['entries'] });
         },
     );
 
@@ -372,6 +631,7 @@ export default function Folder({
     useEffect(() => {
         setResult(null);
         setOpenFile(null);
+        setPreviewNotice(null);
     }, [folder.id, currentPath]);
 
     // Viewers select too, to download; only editors get Move and Move to Trash.
@@ -542,7 +802,7 @@ export default function Folder({
 
     // Search finds directories at any depth, but only the ones listed here have a known size.
     function bytesOf(item: Entry): number | undefined {
-        return item.kind === 'dir' ? sizes?.dirs[item.path] : item.size;
+        return item.kind === 'dir' ? liveSizes?.dirs[item.path] : item.size;
     }
 
     function sizeOf(item: Entry): string | undefined {
@@ -553,8 +813,8 @@ export default function Folder({
 
     const title = breadcrumbs.length > 0 ? breadcrumbs[breadcrumbs.length - 1].name : folder.name;
     const listed = query
-        ? (searchResults ?? entries.filter((item) => item.name.toLowerCase().includes(query)))
-        : entries;
+        ? (searchResults ?? liveEntries.filter((item) => item.name.toLowerCase().includes(query)))
+        : liveEntries;
     const visible = sortItems(listed, sorting, bytesOf);
     const order = visible.map((item) => item.path);
     // Only what is on screen counts, so an item that went away elsewhere never gets sent.
@@ -899,7 +1159,7 @@ export default function Folder({
                                     )}
                                     {folder.kind === 'personal' ? 'Private' : canEdit ? 'Shared' : 'Shared, view only'}
                                 </span>
-                                {sizes && <span className="tabular-nums">{formatBytes(sizes.total)}</span>}
+                                {liveSizes && <span className="tabular-nums">{formatBytes(liveSizes.total)}</span>}
                                 {canManageMembers && (
                                     <Button variant="link" className="-my-2.5" onClick={() => setPeopleOpen(true)}>
                                         Manage people
@@ -1156,6 +1416,12 @@ export default function Folder({
                             ) : undefined
                         }
                     />
+                )}
+
+                {previewNotice && (
+                    <Alert>
+                        <p className="text-sm">{previewNotice}</p>
+                    </Alert>
                 )}
 
                 {notice && (
@@ -1420,7 +1686,10 @@ export default function Folder({
 
                 <FilePreviewDialog
                     file={previewItem}
-                    href={(action, path) => fileHref(folder.id, action, path)}
+                    href={(action, path) => {
+                        const base = fileHref(folder.id, action, path);
+                        return action === 'preview' && previewRevision > 0 ? `${base}&v=${previewRevision}` : base;
+                    }}
                     onClose={closePreview}
                     closeOnBack={false}
                 />

@@ -10,9 +10,12 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/crypt"
+	"go.laravel.com/session"
 
 	"app/internal/engine"
 	"app/internal/oidc"
+	"app/internal/realtime"
 	"app/internal/storage"
 	"app/internal/uploads"
 )
@@ -21,6 +24,14 @@ type syncReconcileState struct {
 	mu            sync.Mutex
 	dirtyGen      atomic.Uint64
 	reconciledGen atomic.Uint64
+}
+
+// SessionReader holds the read-only session store and optional payload decrypter
+// matching middleware.StartSession's read path.
+type SessionReader struct {
+	Store     session.Store
+	Encrypter *crypt.Encrypter
+	Encrypt   bool
 }
 
 // Services holds application-wide dependencies shared across requests.
@@ -41,9 +52,18 @@ type Services struct {
 	MacReleases string
 	// AgentEventKeepAlive overrides the SSE keep-alive interval for /api/agent/events when positive.
 	AgentEventKeepAlive time.Duration
+	// Realtime is the shared in-process event hub backing browser WebSockets and skrin-agent SSE push.
+	Realtime *realtime.Hub
+	// WSPingInterval overrides the WebSocket heartbeat ping interval when positive.
+	WSPingInterval time.Duration
+	// WSPongTimeout overrides the WebSocket heartbeat pong timeout when positive.
+	WSPongTimeout time.Duration
 
-	sync   *syncReconcileState
-	agents *agentHub
+	sync          *syncReconcileState
+	engineWatcher *engineWatcherState
+	webEcho       *webEchoTracker
+	sessionMu     sync.RWMutex
+	sessionReader SessionReader
 }
 
 func New(env *config.Env, _ *laravel.App) Services {
@@ -108,13 +128,36 @@ func New(env *config.Env, _ *laravel.App) Services {
 		DatabaseBackups: env.Bool("SKRIN_DATABASE_BACKUPS", true),
 		UpdateChecks:    env.Bool("SKRIN_UPDATE_CHECKS", true),
 		MacReleases:     strings.TrimRight(env.String("SKRIN_MAC_RELEASES", ""), "/"),
+		Realtime:        realtime.NewHub(realtime.Options{}),
 		sync:            &syncReconcileState{},
-		agents:          newAgentHub(),
+		engineWatcher:   &engineWatcherState{},
+		webEcho:         newWebEchoTracker(),
 	}
 }
 
 func From(ctx context.Context) *Services {
 	return laravel.ServicesOf[*Services](ctx)
+}
+
+// SetSessionReader records the active session store and optional decrypter for
+// read-only session checks on WebSockets.
+func (s *Services) SetSessionReader(reader SessionReader) {
+	if s == nil || reader.Store == nil {
+		return
+	}
+	s.sessionMu.Lock()
+	s.sessionReader = reader
+	s.sessionMu.Unlock()
+}
+
+// SessionReader returns the active read-only session reader configuration.
+func (s *Services) SessionReader() SessionReader {
+	if s == nil {
+		return SessionReader{}
+	}
+	s.sessionMu.RLock()
+	defer s.sessionMu.RUnlock()
+	return s.sessionReader
 }
 
 // MarkSyncDirty records that a sync-engine mutation was skipped or failed and must be reconciled once Syncthing is up.

@@ -68,6 +68,35 @@ func Options() laravel.Options {
 		Schema:     schema.Dumps,
 		Commands:   commands.All,
 		Services:   laravel.BuildServices(services.New),
+		Ticks: []laravel.Tick{
+			{
+				Name:        "realtime-engine-events",
+				Every:       150 * time.Millisecond,
+				Immediately: true,
+				When:        func(host laravel.Host) bool { return host.IsServer() },
+				Run: func(ctx context.Context) error {
+					svc := services.From(ctx)
+					if svc == nil || !svc.SyncConfigured {
+						return nil
+					}
+					return svc.PollEngineEventsOnce(ctx, 2*time.Second)
+				},
+			},
+			{
+				// Close all active WebSocket connections and hub timers on graceful server shutdown.
+				// A 100-year interval ensures this tick only runs via RunOnShutdown.
+				Name:          "realtime-shutdown",
+				Every:         100 * 365 * 24 * time.Hour,
+				RunOnShutdown: true,
+				When:          func(host laravel.Host) bool { return host.IsServer() },
+				Run: func(ctx context.Context) error {
+					if svc := services.From(ctx); svc != nil && svc.Realtime != nil {
+						svc.Realtime.Close()
+					}
+					return nil
+				},
+			},
+		},
 	}
 }
 
@@ -77,10 +106,16 @@ type sidebarFolder struct {
 	Kind string `json:"kind"`
 }
 
+type realtimeCursor struct {
+	Seq      uint64 `json:"seq"`
+	ServerID string `json:"server_id"`
+}
+
 // share gives every page what the sidebar shows: the folders, and for the owner whether there is a newer Skrin. It's read
-// after the handler, so a change it made shows.
+// after the handler, so a change it made shows. The realtime cursor is captured eagerly before the handler runs so the
+// first WebSocket connection can replay any changes that occurred between page queries and socket subscription.
 func share(r *web.Request) (inertia.Props, error) {
-	return inertia.Props{
+	props := inertia.Props{
 		"sidebarFolders": inertia.Lazy(func(ctx context.Context) ([]sidebarFolder, error) {
 			current := models.CurrentUser(r)
 			if current == nil {
@@ -106,5 +141,10 @@ func share(r *web.Request) (inertia.Props, error) {
 
 			return update.State == updates.Available, err
 		}),
-	}, nil
+	}
+	if svc := services.From(r); svc != nil && svc.Realtime != nil {
+		seq, serverID := svc.Realtime.Snapshot()
+		props["realtime"] = realtimeCursor{Seq: seq, ServerID: serverID}
+	}
+	return props, nil
 }

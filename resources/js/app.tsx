@@ -3,6 +3,7 @@ import { createInertiaApp, router } from '@inertiajs/react';
 import type { ComponentType } from 'react';
 
 import { forgetPreloadedPagesAfterChanges, takeChargeOfHistory } from '@/lib/navigation';
+import { attachClientIdToInertia } from '@/lib/realtime';
 import { folderUploadQueue, keepUploadsPersonal } from '@/lib/uploadQueue';
 
 const pages = import.meta.glob<{ default: ComponentType }>(['./pages/**/*.tsx', '!./pages/**/*.test.tsx']);
@@ -26,6 +27,7 @@ void createInertiaApp({
 });
 
 forgetPreloadedPagesAfterChanges();
+attachClientIdToInertia();
 
 const openedPage = keepUploadsPersonal(folderUploadQueue);
 router.on('navigate', ({ detail: { page } }) => {

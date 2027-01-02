@@ -205,6 +205,14 @@ func (b *Box) StatsAll(ctx context.Context, roots []string) map[string]FolderSta
 	return all
 }
 
+// InvalidateAllStats clears every cached folder size tree so subsequent reads
+// immediately walk fresh totals instead of returning stale TTL-cached stats.
+func (b *Box) InvalidateAllStats() {
+	b.statsMu.Lock()
+	clear(b.stats)
+	b.statsMu.Unlock()
+}
+
 // InvalidateSize records that the given absolute paths changed, so the next
 // read of their folder's stats counts them again.
 func (b *Box) InvalidateSize(paths ...string) {

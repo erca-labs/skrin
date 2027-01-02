@@ -297,35 +297,62 @@ func ListConflicts(folderRoot string) ([]ConflictEntry, error) {
 	return items, nil
 }
 
+// ConflictResolution describes what ResolveConflictDetail moved to Trash and/or wrote.
+type ConflictResolution struct {
+	TrashedKey      string
+	TrashedOrigPath string
+	TrashedName     string
+	TrashedSize     int64
+	ChangedPath     string
+}
+
 // ResolveConflict handles a conflict copy safely by moving discarded copies to Trash instead of hard-deleting.
 func (b *Box) ResolveConflict(folderRoot, conflictRel, choice string) (trashedKey, trashedOrigPath, trashedName string, trashedSize int64, err error) {
+	res, err := b.ResolveConflictDetail(folderRoot, conflictRel, choice)
+	if err != nil {
+		return "", "", "", 0, err
+	}
+
+	return res.TrashedKey, res.TrashedOrigPath, res.TrashedName, res.TrashedSize, nil
+}
+
+// ResolveConflictDetail resolves a conflict copy and returns both Trash metadata and any visible path written.
+func (b *Box) ResolveConflictDetail(folderRoot, conflictRel, choice string) (ConflictResolution, error) {
 	cleaned := CleanRel(conflictRel)
 	if !strings.Contains(path.Base(cleaned), conflictMarker) {
-		return "", "", "", 0, ErrInvalidPath
+		return ConflictResolution{}, ErrInvalidPath
 	}
 
 	conflictAbs, err := b.Resolve(folderRoot, cleaned)
 	if err != nil {
-		return "", "", "", 0, err
+		return ConflictResolution{}, err
 	}
 	if _, err := os.Lstat(conflictAbs); err != nil {
-		return "", "", "", 0, err
+		return ConflictResolution{}, err
 	}
 
 	origRel, label := parseConflictName(cleaned)
 	if HasHiddenPart(origRel) {
-		return "", "", "", 0, ErrInvalidPath
+		return ConflictResolution{}, ErrInvalidPath
 	}
 	origAbs, err := b.Resolve(folderRoot, origRel)
 	if err != nil {
-		return "", "", "", 0, err
+		return ConflictResolution{}, err
 	}
 
 	switch choice {
 	case ConflictKeepOriginal:
 		key, name, _, size, err := b.MoveToTrash(folderRoot, cleaned)
+		if err != nil {
+			return ConflictResolution{}, err
+		}
 
-		return key, cleaned, name, size, err
+		return ConflictResolution{
+			TrashedKey:      key,
+			TrashedOrigPath: cleaned,
+			TrashedName:     name,
+			TrashedSize:     size,
+		}, nil
 
 	case ConflictKeepConflict:
 		var key, name string
@@ -333,34 +360,47 @@ func (b *Box) ResolveConflict(folderRoot, conflictRel, choice string) (trashedKe
 		if _, statErr := os.Lstat(origAbs); statErr == nil {
 			key, name, _, size, err = b.MoveToTrash(folderRoot, origRel)
 			if err != nil {
-				return "", "", "", 0, err
+				return ConflictResolution{}, err
 			}
 		}
 		if err := os.Rename(conflictAbs, origAbs); err != nil {
-			return "", "", "", 0, err
+			return ConflictResolution{}, err
 		}
 		b.InvalidateSize(conflictAbs, origAbs)
 
-		return key, origRel, name, size, nil
+		return ConflictResolution{
+			TrashedKey:      key,
+			TrashedOrigPath: origRel,
+			TrashedName:     name,
+			TrashedSize:     size,
+			ChangedPath:     origRel,
+		}, nil
 
 	case ConflictKeepBoth:
 		nice := path.Join(path.Dir(origRel), withSuffix(path.Base(origRel), " (conflict copy "+label+")"))
 		dst, err := b.Resolve(folderRoot, nice)
 		if err != nil {
-			return "", "", "", 0, err
+			return ConflictResolution{}, err
 		}
 		dst, err = TakeName(dst, restoredSuffix, func(candidate string) error {
 			return MoveNoReplace(conflictAbs, candidate)
 		})
 		if err != nil {
-			return "", "", "", 0, err
+			return ConflictResolution{}, err
 		}
 		b.InvalidateSize(conflictAbs, dst)
 
-		return "", "", "", 0, nil
+		createdRel := nice
+		if rel, relErr := filepath.Rel(folderRoot, dst); relErr == nil {
+			createdRel = cleanExact(filepath.ToSlash(rel))
+		}
+
+		return ConflictResolution{
+			ChangedPath: createdRel,
+		}, nil
 
 	default:
-		return "", "", "", 0, errors.New("invalid conflict resolution choice")
+		return ConflictResolution{}, errors.New("invalid conflict resolution choice")
 	}
 }
 

@@ -26,6 +26,20 @@ func FolderKey(id int64) string {
 	return FolderKeyPrefix + strconv.FormatInt(id, 10)
 }
 
+// ParseFolderKey extracts the Skrin folder ID from a sync-engine folder key.
+func ParseFolderKey(key string) (int64, bool) {
+	raw, ok := strings.CutPrefix(strings.TrimSpace(key), FolderKeyPrefix)
+	if !ok || raw == "" {
+		return 0, false
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+
+	return id, true
+}
+
 // RemoveFolderFromEngine deletes a folder configuration from the sync engine without touching disk files.
 func RemoveFolderFromEngine(ctx context.Context, eng engine.SyncEngine, folderID int64) error {
 	if eng == nil || !eng.Ping(ctx) {

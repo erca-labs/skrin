@@ -122,11 +122,19 @@ func UpdatePassword(r *web.Request) *web.Response {
 	}
 
 	had := user.HasPassword()
+	oldSessionID := r.Session().ID()
 	// The new password's fingerprint keeps this session and its remember
 	// cookie, and ends every other session and remember cookie.
 	if err := auth.UpdatePassword(r, input.Password); err != nil {
 		return web.Fail(err)
 	}
+	newSessionID := r.Session().ID()
+	svc := services.From(r)
+	if svc.Realtime != nil {
+		svc.Realtime.RebindSession(user.ID, oldSessionID, newSessionID)
+	}
+	svc.PublishOtherSessionsRevoked(user.ID, newSessionID)
+
 	if err := accounts.RevokeResetLinksOf(r, user.ID); err != nil {
 		return web.Fail(err)
 	}
@@ -154,6 +162,7 @@ func DestroySession(r *web.Request) *web.Response {
 	if err := accounts.DestroySession(r, user.ID, id); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishSessionRevoked(user.ID, id)
 	if err := forgetRememberCookies(r, user); err != nil {
 		return web.Fail(err)
 	}
@@ -167,6 +176,7 @@ func DestroyOtherSessions(r *web.Request) *web.Response {
 	if err := accounts.DestroyOtherSessionsOf(r, user.ID, r.Session().ID()); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishOtherSessionsRevoked(user.ID, r.Session().ID())
 	if err := forgetRememberCookies(r, user); err != nil {
 		return web.Fail(err)
 	}

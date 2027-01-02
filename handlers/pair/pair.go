@@ -125,6 +125,7 @@ func Pair(r *web.Request) *web.Response {
 	svc := services.From(r)
 	svc.DisconnectAgentDeviceExceptToken(device.ID, device.TokenHash)
 	serverID := reconcileEngine(r, &device, accessible)
+	svc.PublishDeviceUpsert(device, false, "")
 
 	specs := make([]folderSpec, 0, len(accessible))
 	for _, a := range accessible {
@@ -329,6 +330,14 @@ func Heartbeat(r *web.Request) *web.Response {
 	if listErr == nil {
 		reconcileEngine(r, &device, accessible)
 	}
+	svc := services.From(r)
+	connected := false
+	if svc.Engine != nil && device.EngineDeviceID != "" && svc.Engine.Ping(r) {
+		if st, err := svc.Engine.DeviceStatus(r, device.EngineDeviceID); err == nil {
+			connected = st.Connected
+		}
+	}
+	svc.PublishDeviceUpsert(device, connected, "")
 
 	return web.NoContent()
 }
@@ -372,7 +381,7 @@ func CreateFolder(r *web.Request) *web.Response {
 	if accessible, listErr := accounts.ListAccessibleFolders(r, &user); listErr == nil {
 		reconcileEngine(r, &device, accessible)
 	}
-	services.From(r).NotifyAgentUsers(user.ID)
+	services.From(r).PublishFolderCreated(r, folder, "")
 
 	return web.JSON(folderSpec{
 		ID:        folder.ID,
@@ -425,7 +434,8 @@ func DeleteFolder(r *web.Request) *web.Response {
 			slog.WarnContext(r, "syncthing could not remove a folder", "folder", accounts.FolderKey(folder.ID), "error", err)
 		}
 	}
-	svc.NotifyAgentFolder(r, folder)
+	folder.DeletedAt = &now
+	svc.PublishFolderDeleted(r, folder, "")
 
 	return web.NoContent()
 }

@@ -16,6 +16,7 @@ import (
 	passkeys "github.com/WendellAdriel/laravel-go-passkeys"
 
 	"app/accounts"
+	"app/services"
 )
 
 type form struct {
@@ -74,6 +75,7 @@ func Store(r *web.Request) *web.Response {
 	if err := auth.Login(r, user, false); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishOtherSessionsRevoked(user.ID, r.Session().ID())
 	passkeys.MarkConfirmed(r)
 	r.Session().Flash("account_notice", "Your new password is set, and every other device is signed out. Paired Macs keep syncing: remove any you don't recognise in Devices.")
 

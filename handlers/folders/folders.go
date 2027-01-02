@@ -63,11 +63,13 @@ func Store(r *web.Request) *web.Response {
 	}
 
 	svc := services.From(r)
+	origin := services.OriginFromRequest(r)
 	if input.Kind == models.FolderKindPersonal {
-		if _, err := accounts.CreatePersonalFolder(r, svc.Box, current.ID, input.Name); err != nil {
+		folder, err := accounts.CreatePersonalFolder(r, svc.Box, current.ID, input.Name)
+		if err != nil {
 			return web.Fail(err)
 		}
-		svc.NotifyAgentUsers(current.ID)
+		svc.PublishFolderCreated(r, folder, origin)
 
 		return web.RedirectRoute("home")
 	}
@@ -76,7 +78,7 @@ func Store(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	svc.NotifyAgentUsers(current.ID)
+	svc.PublishFolderCreated(r, folder, origin)
 
 	return web.Redirect(fmt.Sprintf("/folders/%d", folder.ID))
 }
@@ -118,7 +120,8 @@ func Destroy(r *web.Request) *web.Response {
 			slog.WarnContext(r, "syncthing could not remove a folder", "folder", accounts.FolderKey(folder.ID), "error", err)
 		}
 	}
-	svc.NotifyAgentFolder(r, folder)
+	folder.DeletedAt = &now
+	svc.PublishFolderDeleted(r, folder, services.OriginFromRequest(r))
 
 	if folder.OwnerID != nil && *folder.OwnerID == current.ID {
 		r.Session().Flash("notice", "Moved "+folder.Name+" to Trash.")
@@ -173,7 +176,7 @@ func StoreMember(r *web.Request) *web.Response {
 			slog.WarnContext(r, "syncthing could not update a folder", "folder", accounts.FolderKey(folder.ID), "error", err)
 		}
 	}
-	svc.NotifyAgentUsers(input.UserID)
+	svc.PublishFolderMemberChanged(r, folder, input.UserID, input.Role, services.OriginFromRequest(r))
 
 	return web.Back()
 }
@@ -220,7 +223,7 @@ func DestroyMember(r *web.Request) *web.Response {
 			slog.WarnContext(r, "syncthing could not update a folder", "folder", accounts.FolderKey(folder.ID), "error", err)
 		}
 	}
-	svc.NotifyAgentUsers(userID)
+	svc.PublishFolderMemberRemoved(r, folder, userID)
 
 	return web.Back()
 }

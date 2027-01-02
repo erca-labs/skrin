@@ -243,6 +243,7 @@ func Store(r *web.Request) *web.Response {
 	if err := model.Create(r, &share); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishShareCreated(r, access.Folder, share, services.OriginFromRequest(r))
 
 	r.Session().Flash("share_url", "/s/"+slug)
 
@@ -284,6 +285,7 @@ func Destroy(r *web.Request) *web.Response {
 	if err := model.Delete(r, &share); err != nil {
 		return web.Fail(err)
 	}
+	services.From(r).PublishShareRemoved(r, folder, share.ID, services.OriginFromRequest(r))
 
 	return web.RedirectRoute("shares")
 }

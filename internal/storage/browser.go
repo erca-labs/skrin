@@ -46,6 +46,12 @@ func CleanRel(rel string) string {
 	return cleanExact(strings.TrimSpace(rel))
 }
 
+// CleanExact normalizes a slash-separated relative path while preserving
+// leading and trailing spaces in filenames (such as files synced from a Mac).
+func CleanExact(rel string) string {
+	return cleanExact(rel)
+}
+
 // cleanExact is CleanRel for a path that Skrin sent itself. A file from a Mac can have a name that starts or ends
 // with a space, and without it the path would be another file's.
 func cleanExact(rel string) string {
@@ -73,6 +79,67 @@ func ValidateName(name string) (string, error) {
 	}
 
 	return trimmed, nil
+}
+
+// StatEntry returns the visible Entry at relPath inside folderRoot.
+// Returns (Entry{}, false, nil) if the path does not exist, is hidden, or is a symlink.
+func (b *Box) StatEntry(folderRoot, relPath string) (Entry, bool, error) {
+	cleaned := cleanExact(relPath)
+	if cleaned == "" || HasHiddenPart(cleaned) {
+		return Entry{}, false, nil
+	}
+	target, err := b.Resolve(folderRoot, cleaned)
+	if err != nil {
+		// If a terminal symlink points outside folderRoot, Resolve rejects it with
+		// ErrInvalidPath. Confirm the parent is confined and treat a terminal symlink
+		// as invisible rather than an error.
+		if errors.Is(err, ErrInvalidPath) {
+			parentRel := path.Dir(cleaned)
+			if parentRel == "." {
+				parentRel = ""
+			}
+			if parentAbs, pErr := b.Resolve(folderRoot, parentRel); pErr == nil {
+				candidate := filepath.Join(parentAbs, path.Base(cleaned))
+				if info, lErr := os.Lstat(candidate); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+					return Entry{}, false, nil
+				}
+			}
+		}
+		return Entry{}, false, err
+	}
+	info, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return Entry{}, false, nil
+		}
+		return Entry{}, false, err
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		return Entry{}, false, nil
+	}
+
+	name := norm.NFC.String(info.Name())
+	if IsHidden(name) || name == trashDirName || name == thumbsDirName {
+		return Entry{}, false, nil
+	}
+
+	kind := "file"
+	size := info.Size()
+	preview := PreviewKind(name)
+	if info.IsDir() {
+		kind = "dir"
+		size = 0
+		preview = ""
+	}
+
+	return Entry{
+		Name:        name,
+		Path:        cleaned,
+		Kind:        kind,
+		Size:        size,
+		ModifiedAt:  info.ModTime().UTC(),
+		PreviewKind: preview,
+	}, true, nil
 }
 
 // List reads the visible entries of relPath under folderRoot, sorted directories first then by name.

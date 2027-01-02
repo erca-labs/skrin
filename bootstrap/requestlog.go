@@ -19,7 +19,9 @@ var quietRoutes = []string{
 	"/build/assets/{file}",
 	"/folders/{folder}/thumb",
 	"/ready",
+	"/s/{slug}/ws",
 	"/status",
+	"/ws",
 }
 
 // logRequest writes one line for each request. It names the route's pattern,

@@ -1,4 +1,5 @@
 import { csrfToken } from '@/lib/csrf';
+import { CLIENT_ID_HEADER, getClientId } from '@/lib/realtime';
 
 /** An earlier copy of a file, kept when a synced Mac replaced it. */
 export interface FileVersion {
@@ -43,6 +44,7 @@ export const versionsApi: VersionsApi = {
                     Accept: 'application/json',
                     'Content-Type': 'application/json',
                     'X-CSRF-TOKEN': csrfToken(),
+                    [CLIENT_ID_HEADER]: getClientId(),
                 },
                 body: JSON.stringify({ version_path: versionPath }),
             }),

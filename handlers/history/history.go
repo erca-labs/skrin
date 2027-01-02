@@ -14,6 +14,7 @@ import (
 	"go.laravel.com/web"
 
 	"app/accounts"
+	"app/internal/realtime"
 	"app/internal/storage"
 	"app/models"
 	"app/services"
@@ -88,7 +89,7 @@ func Index(r *web.Request) *web.Response {
 
 // Versions lists the previous copies of one file, for its panel on the folder page.
 func Versions(r *web.Request) *web.Response {
-	root, res := loadRoot(r)
+	_, root, res := loadFolder(r)
 	if res != nil {
 		return res
 	}
@@ -128,7 +129,7 @@ func Restore(r *web.Request) *web.Response {
 
 // restore copies the chosen version back beside the file and returns its path, or the response to stop with.
 func restore(r *web.Request) (string, *web.Response) {
-	root, res := loadRoot(r)
+	folder, root, res := loadFolder(r)
 	if res != nil {
 		return "", res
 	}
@@ -138,7 +139,8 @@ func restore(r *web.Request) (string, *web.Response) {
 		return "", web.Fail(err)
 	}
 
-	restored, err := services.From(r).Box.RestoreVersion(root, input.VersionPath)
+	svc := services.From(r)
+	restored, err := svc.Box.RestoreVersion(root, input.VersionPath)
 	if err != nil {
 		if errors.Is(err, storage.ErrInvalidPath) || os.IsNotExist(err) {
 			return "", web.Abort(http.StatusNotFound)
@@ -147,34 +149,40 @@ func restore(r *web.Request) (string, *web.Response) {
 		return "", web.Fail(err)
 	}
 
+	svc.PublishFolderFilesChanged(r, folder, services.OriginFromRequest(r), []string{restored}, nil, nil, &realtime.ChangeSummary{
+		Action: "added",
+		Count:  1,
+		Name:   path.Base(restored),
+	})
+
 	return restored, nil
 }
 
-// loadRoot finds the folder in the address and where it is on disk. Only its editors see earlier versions.
-func loadRoot(r *web.Request) (string, *web.Response) {
+// loadFolder finds the folder in the address and where it is on disk. Only its editors see earlier versions.
+func loadFolder(r *web.Request) (models.Folder, string, *web.Response) {
 	folderID, err := r.PathInt("folder")
 	if err != nil {
-		return "", web.Abort(http.StatusNotFound)
+		return models.Folder{}, "", web.Abort(http.StatusNotFound)
 	}
 	access, err := accounts.FindAccessibleFolder(r, models.CurrentUser(r), folderID)
 	if err != nil {
 		if _, ok := errors.AsType[*db.NotFoundError](err); ok {
-			return "", web.Abort(http.StatusNotFound)
+			return models.Folder{}, "", web.Abort(http.StatusNotFound)
 		}
 		if errors.Is(err, accounts.ErrForbidden) {
-			return "", web.Abort(http.StatusForbidden)
+			return models.Folder{}, "", web.Abort(http.StatusForbidden)
 		}
 
-		return "", web.Fail(err)
+		return models.Folder{}, "", web.Fail(err)
 	}
 	if !access.CanEdit() {
-		return "", web.Abort(http.StatusForbidden)
+		return models.Folder{}, "", web.Abort(http.StatusForbidden)
 	}
 
 	root, err := services.From(r).Box.FolderRoot(access.Folder.DiskPath)
 	if err != nil {
-		return "", web.Fail(err)
+		return models.Folder{}, "", web.Fail(err)
 	}
 
-	return root, nil
+	return access.Folder, root, nil
 }
