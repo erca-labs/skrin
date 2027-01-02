@@ -194,6 +194,7 @@ func RestoreFolder(r *web.Request) *web.Response {
 			slog.WarnContext(r, "syncthing could not restore a folder", "folder", accounts.FolderKey(folder.ID), "error", err)
 		}
 	}
+	svc.NotifyAgentFolder(r, folder)
 
 	r.Session().Flash("notice", "Restored folder "+folder.Name+".")
 

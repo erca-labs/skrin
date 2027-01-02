@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"go.laravel.com/date"
 	"go.laravel.com/db"
@@ -122,6 +123,7 @@ func Pair(r *web.Request) *web.Response {
 	}
 
 	svc := services.From(r)
+	svc.DisconnectAgentDeviceExceptToken(device.ID, device.TokenHash)
 	serverID := reconcileEngine(r, &device, accessible)
 
 	specs := make([]folderSpec, 0, len(accessible))
@@ -210,6 +212,59 @@ func Status(r *web.Request) *web.Response {
 		"sync_options":     svc.Engine.NetworkOptions(),
 		"folders":          specs,
 	})
+}
+
+const defaultAgentEventKeepAlive = 20 * time.Second
+
+// Events opens a server-sent events stream that wakes a paired skrin-agent
+// whenever its visible folders or folder metadata change on the server.
+func Events(r *web.Request) *web.Response {
+	device, user, ok, errRes := authenticateDevice(r)
+	if !ok {
+		return errRes
+	}
+
+	now := date.Now(r)
+	_ = model.Update(r, &device, db.Values{"last_seen_at": now})
+
+	svc := services.From(r)
+	keepAlive := svc.AgentEventKeepAlive
+	if keepAlive <= 0 {
+		keepAlive = defaultAgentEventKeepAlive
+	}
+
+	return web.EventStream{
+		KeepAlive:       keepAlive,
+		WithoutEndEvent: true,
+		Stream: func(send func(web.Event) error) error {
+			sub := svc.SubscribeAgent(user.ID, device.ID, device.TokenHash)
+			defer sub.Close()
+
+			// Revalidate after subscribing so a device deletion, re-pair, or
+			// account block that raced between auth and subscription cannot
+			// leave a revoked stream open.
+			if currentDevice, currentUser, stillValid, _ := authenticateDevice(r); !stillValid || currentDevice.ID != device.ID || currentUser.ID != user.ID {
+				return nil
+			}
+
+			if err := send(web.Event{Name: "connected", Data: "{}"}); err != nil {
+				return err
+			}
+
+			for {
+				select {
+				case <-r.Context().Done():
+					return nil
+				case <-sub.Closed:
+					return nil
+				case <-sub.Updates:
+					if err := send(web.Event{Name: "folders-changed", Data: "{}"}); err != nil {
+						return err
+					}
+				}
+			}
+		},
+	}.Response()
 }
 
 func Heartbeat(r *web.Request) *web.Response {
@@ -317,6 +372,7 @@ func CreateFolder(r *web.Request) *web.Response {
 	if accessible, listErr := accounts.ListAccessibleFolders(r, &user); listErr == nil {
 		reconcileEngine(r, &device, accessible)
 	}
+	services.From(r).NotifyAgentUsers(user.ID)
 
 	return web.JSON(folderSpec{
 		ID:        folder.ID,
@@ -369,6 +425,7 @@ func DeleteFolder(r *web.Request) *web.Response {
 			slog.WarnContext(r, "syncthing could not remove a folder", "folder", accounts.FolderKey(folder.ID), "error", err)
 		}
 	}
+	svc.NotifyAgentFolder(r, folder)
 
 	return web.NoContent()
 }

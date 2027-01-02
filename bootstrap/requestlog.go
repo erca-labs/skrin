@@ -13,6 +13,7 @@ import (
 // quietRoutes answer pages, devices and probes that ask on their own, over and
 // over. Only their failures are logged.
 var quietRoutes = []string{
+	"/api/agent/events",
 	"/api/agent/heartbeat",
 	"/api/agent/status",
 	"/build/assets/{file}",

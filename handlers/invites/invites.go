@@ -96,6 +96,7 @@ func Store(r *web.Request) *web.Response {
 	passkeys.MarkConfirmed(r)
 
 	if invite.FolderID != nil {
+		services.From(r).NotifyAgentUsers(user.ID)
 		return web.Redirect("/folders/" + itoa(*invite.FolderID))
 	}
 
