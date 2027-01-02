@@ -4,6 +4,9 @@ What's new in Skrin for Mac. The server has [its own versions and changelog](../
 
 ## Unreleased
 
+- When files need attention, click the folder to see which ones, why, and what to do. **Try Again** checks them right away.
+- The number of files that need attention is right. It used to be doubled.
+
 ## 0.3.9 (2027-01-01)
 
 - A folder keeps syncing after **Change Location…**. If one has already stopped because of this, turn it off and on once.

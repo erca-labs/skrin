@@ -39,6 +39,9 @@ struct ManageVolumesView: View {
         .sheet(item: $pendingTrash) { folder in
             TrashFolderSheet(controller: controller, folder: folder)
         }
+        .sheet(item: $controller.problemsFolder) { folder in
+            FolderProblemsSheet(controller: controller, opened: folder)
+        }
         .alert(
             Text("Stop syncing “\(pendingStop?.name ?? "")” on this Mac?"),
             isPresented: isPresented($pendingStop),
@@ -287,6 +290,15 @@ private struct FolderRow: View {
             Spacer(minLength: 8)
 
             SkrinFolderAccessory(folder: folder)
+
+            if folder.isSynced && folder.hasError {
+                Button("Details…") {
+                    controller.errorMessage = nil
+                    controller.problemsFolder = folder
+                }
+                .controlSize(.small)
+                .accessibilityLabel("See what’s wrong with \(folder.name)")
+            }
 
             Menu {
                 actions

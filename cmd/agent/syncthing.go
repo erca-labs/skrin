@@ -1044,11 +1044,12 @@ func (s *localSyncthing) ListFolders(ctx context.Context) ([]syncthingFolder, er
 }
 
 type folderProgress struct {
-	State      string `json:"state"`
-	Progress   int    `json:"progress"`
-	NeedBytes  int64  `json:"need_bytes"`
-	NeedFiles  int64  `json:"need_files"`
-	SyncErrors int64  `json:"sync_errors"`
+	State      string          `json:"state"`
+	Progress   int             `json:"progress"`
+	NeedBytes  int64           `json:"need_bytes"`
+	NeedFiles  int64           `json:"need_files"`
+	SyncErrors int64           `json:"sync_errors"`
+	Problems   []folderProblem `json:"problems"`
 }
 
 func normalizeSyncthingState(state string) string {
@@ -1105,8 +1106,8 @@ func (s *localSyncthing) FolderProgress(ctx context.Context, folderID string) (f
 		InSyncBytes int64  `json:"inSyncBytes"`
 		NeedBytes   int64  `json:"needBytes"`
 		NeedFiles   int64  `json:"needFiles"`
-		Errors      int64  `json:"errors"`
-		PullErrors  int64  `json:"pullErrors"`
+		Errors      int64  `json:"errors"` // pullErrors is the same number under its old name
+		Error       string `json:"error"`  // why the whole folder stopped
 	}
 	if err := s.getJSON(ctx, "/rest/db/status?folder="+url.QueryEscape(folderID), &body); err != nil {
 		return folderProgress{}, err
@@ -1128,12 +1129,23 @@ func (s *localSyncthing) FolderProgress(ctx context.Context, folderID string) (f
 		progress = 0
 	}
 
+	var problems []folderProblem
+	if body.Errors > 0 {
+		// Without the names, the count still says that something is wrong.
+		problems, body.Errors, _ = s.fileProblems(ctx, folderID, body.Errors)
+	}
+	if body.Error != "" {
+		stopped := folderProblem{Message: explainFolderError(body.Error), Detail: body.Error}
+		problems = append([]folderProblem{stopped}, problems...)
+	}
+
 	return folderProgress{
 		State:      state,
 		Progress:   progress,
 		NeedBytes:  body.NeedBytes,
 		NeedFiles:  body.NeedFiles,
-		SyncErrors: body.Errors + body.PullErrors,
+		SyncErrors: body.Errors,
+		Problems:   problems,
 	}, nil
 }
 

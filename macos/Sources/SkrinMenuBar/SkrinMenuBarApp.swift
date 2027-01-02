@@ -201,7 +201,15 @@ private struct PopoverContent: View {
     private func folderRows(_ folders: [AgentFolder]) -> some View {
         VStack(spacing: 0) {
             ForEach(folders) { folder in
-                PopoverFolderRow(folder: folder, controller: controller, onManage: openFoldersWindow)
+                PopoverFolderRow(
+                    folder: folder,
+                    controller: controller,
+                    onManage: openFoldersWindow,
+                    onShowProblems: {
+                        controller.problemsFolder = folder
+                        openFoldersWindow()
+                    }
+                )
             }
         }
         // The highlight reaches outside the text, which stays in line with everything else.
@@ -383,12 +391,17 @@ private struct PopoverFolderRow: View {
     let folder: AgentFolder
     @ObservedObject var controller: AgentController
     let onManage: () -> Void
+    let onShowProblems: () -> Void
 
     @State private var isHovering = false
 
     var body: some View {
         Button {
-            controller.openFolder(folder.path)
+            if folder.hasError {
+                onShowProblems()
+            } else {
+                controller.openFolder(folder.path)
+            }
         } label: {
             HStack(spacing: 9) {
                 Image(nsImage: folder.icon)
@@ -411,7 +424,7 @@ private struct PopoverFolderRow: View {
                 Spacer(minLength: 4)
 
                 if isHovering {
-                    Text("Show in Finder")
+                    Text(folder.hasError ? "See What’s Wrong" : "Show in Finder")
                         .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize()
@@ -424,6 +437,12 @@ private struct PopoverFolderRow: View {
         .onHover { isHovering = $0 }
         .help(folder.shortPath)
         .contextMenu {
+            if folder.hasError {
+                Button("See What’s Wrong…") {
+                    onShowProblems()
+                }
+                Divider()
+            }
             Button("Show in Finder") {
                 controller.openFolder(folder.path)
             }

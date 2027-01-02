@@ -22,6 +22,7 @@ type folderActions struct {
 	OnCreate func(name, kind, path string) error
 	OnUnmap  func(id int64) error
 	OnDelete func(id int64) error
+	OnRetry  func(id int64) error
 }
 
 type folderStatus struct {
@@ -31,6 +32,8 @@ type folderStatus struct {
 	NeedBytes  int64  `json:"need_bytes,omitempty"`
 	NeedFiles  int64  `json:"need_files,omitempty"`
 	SyncErrors int64  `json:"sync_errors,omitempty"`
+	// Problems says what's wrong, with the first files by name.
+	Problems []folderProblem `json:"problems,omitempty"`
 }
 
 type runtimeState struct {
@@ -97,6 +100,7 @@ func (rs *runtimeState) snapshot() map[string]any {
 					item.NeedBytes = p.NeedBytes
 					item.NeedFiles = p.NeedFiles
 					item.SyncErrors = p.SyncErrors
+					item.Problems = p.Problems
 				}
 			} else if p, ok := rs.progress[f.FolderID]; ok {
 				item.State = p.State
@@ -104,6 +108,7 @@ func (rs *runtimeState) snapshot() map[string]any {
 				item.NeedBytes = p.NeedBytes
 				item.NeedFiles = p.NeedFiles
 				item.SyncErrors = p.SyncErrors
+				item.Problems = p.Problems
 			}
 		}
 		enriched = append(enriched, item)
@@ -365,6 +370,29 @@ func newPopoverHandler(state *runtimeState, actions folderActions, host, passwor
 			return
 		}
 		if err := actions.OnDelete(body.ID); err != nil {
+			http.Error(w, err.Error(), http.StatusBadGateway)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(state.snapshot())
+	})
+	mux.HandleFunc("POST /api/folders/retry", func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, "invalid json", http.StatusBadRequest)
+			return
+		}
+		if body.ID <= 0 {
+			http.Error(w, "id is required", http.StatusBadRequest)
+			return
+		}
+		if actions.OnRetry == nil {
+			http.Error(w, "retry not supported", http.StatusNotImplemented)
+			return
+		}
+		if err := actions.OnRetry(body.ID); err != nil {
 			http.Error(w, err.Error(), http.StatusBadGateway)
 			return
 		}

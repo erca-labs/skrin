@@ -452,6 +452,25 @@ func (a *agent) unmapFolder(ctx context.Context, id int64) error {
 	return nil
 }
 
+// retryFolder tries again with what didn't sync. The problems stay in the status
+// until Syncthing has gone through the folder.
+func (a *agent) retryFolder(ctx context.Context, id int64) error {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+
+	idx := a.folderIndexLocked(id)
+	if idx < 0 || a.cfg.Folders[idx].Path == "" {
+		return errors.New("This folder isn’t synced on this Mac.")
+	}
+	if a.cfg.paused() {
+		return errors.New("Sync is paused. Turn it on, then try again.")
+	}
+	if a.st == nil || !a.st.Ping(ctx) {
+		return errors.New("Sync is still starting. Try again in a moment.")
+	}
+	return a.st.RetryFolder(ctx, a.cfg.Folders[idx].FolderID)
+}
+
 func (a *agent) deleteFolder(ctx context.Context, id int64) error {
 	a.mu.Lock()
 	server, token := a.cfg.Server, a.cfg.DeviceToken
