@@ -54,6 +54,7 @@ test('skips system files and everything inside system directories', async () => 
     const tree = dirEntry('Disk', [
         fileEntry('.DS_Store'),
         fileEntry('._report.pdf'),
+        fileEntry('.syncthing.report.pdf.tmp'),
         fileEntry('report.pdf'),
         dirEntry('.Trashes', [dirEntry('501', [fileEntry('deleted.txt')])]),
         dirEntry('.Spotlight-V100', [fileEntry('store.db')]),

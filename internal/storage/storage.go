@@ -255,6 +255,10 @@ func IsHidden(name string) bool {
 	if strings.HasPrefix(base, "._") {
 		return true
 	}
+	// Syncthing writes a file under this name until all of it has arrived.
+	if strings.HasPrefix(base, ".syncthing.") && strings.HasSuffix(base, ".tmp") {
+		return true
+	}
 
 	return strings.Contains(base, conflictMarker)
 }

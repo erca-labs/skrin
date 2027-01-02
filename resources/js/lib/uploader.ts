@@ -3,15 +3,19 @@ const CHUNK_SIZE = 4 * 1024 * 1024; // 4 MiB chunks resume cleanly on flaky mobi
 const MAX_RETRIES = 3;
 const RESUME_PREFIX = 'skrin.tus.';
 
-// macOS writes these beside your files; nobody chooses to send them. They match
-// the macOS names in IsHidden (internal/storage/storage.go), which the server refuses.
+// macOS writes these beside your files, and Syncthing its half-copied ones; nobody chooses
+// to send them. They match IsHidden (internal/storage/storage.go), which the server refuses.
 const MAC_SYSTEM_NAMES = new Set(['.DS_Store', '.localized', '.Spotlight-V100', '.Trashes']);
 
 export function isSystemFile(name: string): boolean {
-    return MAC_SYSTEM_NAMES.has(name.normalize('NFC')) || name.startsWith('._');
+    return (
+        MAC_SYSTEM_NAMES.has(name.normalize('NFC')) ||
+        name.startsWith('._') ||
+        (name.startsWith('.syncthing.') && name.endsWith('.tmp'))
+    );
 }
 
-/** Leaves macOS system files out of a chosen or dropped file list, quietly. */
+/** Leaves system files out of a chosen or dropped file list, quietly. */
 export function uploadableFiles(list: FileList | null): File[] {
     return Array.from(list ?? []).filter((file) => !isSystemFile(file.name));
 }
