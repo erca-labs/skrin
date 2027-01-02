@@ -160,14 +160,16 @@ func moveSeveral(r *web.Request, access accounts.AccessibleFolder, root string, 
 
 			continue
 		}
-		movedFrom = append(movedFrom, p)
-		movedTo = append(movedTo, moved)
-		renames = append(renames, realtime.RenameDelta{From: p, To: moved})
+		if moved != p {
+			movedFrom = append(movedFrom, p)
+			movedTo = append(movedTo, moved)
+			renames = append(renames, realtime.RenameDelta{From: p, To: moved})
+		}
 		done++
 	}
-	if done > 0 {
-		summary := &realtime.ChangeSummary{Action: "moved", Count: done}
-		if done == 1 {
+	if len(movedTo) > 0 {
+		summary := &realtime.ChangeSummary{Action: "moved", Count: len(movedTo)}
+		if len(movedTo) == 1 {
 			summary.Name = path.Base(movedFrom[0])
 			summary.ToName = path.Base(movedTo[0])
 		}

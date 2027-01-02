@@ -46,6 +46,12 @@ func CleanRel(rel string) string {
 	return cleanExact(strings.TrimSpace(rel))
 }
 
+// CleanExact normalizes a slash-separated relative path while preserving
+// leading and trailing spaces in filenames (such as files synced from a Mac).
+func CleanExact(rel string) string {
+	return cleanExact(rel)
+}
+
 // cleanExact is CleanRel for a path that Skrin sent itself. A file from a Mac can have a name that starts or ends
 // with a space, and without it the path would be another file's.
 func cleanExact(rel string) string {
@@ -84,6 +90,21 @@ func (b *Box) StatEntry(folderRoot, relPath string) (Entry, bool, error) {
 	}
 	target, err := b.Resolve(folderRoot, cleaned)
 	if err != nil {
+		// If a terminal symlink points outside folderRoot, Resolve rejects it with
+		// ErrInvalidPath. Confirm the parent is confined and treat a terminal symlink
+		// as invisible rather than an error.
+		if errors.Is(err, ErrInvalidPath) {
+			parentRel := path.Dir(cleaned)
+			if parentRel == "." {
+				parentRel = ""
+			}
+			if parentAbs, pErr := b.Resolve(folderRoot, parentRel); pErr == nil {
+				candidate := filepath.Join(parentAbs, path.Base(cleaned))
+				if info, lErr := os.Lstat(candidate); lErr == nil && info.Mode()&os.ModeSymlink != 0 {
+					return Entry{}, false, nil
+				}
+			}
+		}
 		return Entry{}, false, err
 	}
 	info, err := os.Lstat(target)

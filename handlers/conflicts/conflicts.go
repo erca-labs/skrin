@@ -134,7 +134,7 @@ func Resolve(r *web.Request) *web.Response {
 		return web.Fail(err)
 	}
 
-	trashedKey, trashedOrig, trashedName, trashedSize, err := box.ResolveConflict(root, input.ConflictPath, input.Choice)
+	res, err := box.ResolveConflictDetail(root, input.ConflictPath, input.Choice)
 	if err != nil {
 		if errors.Is(err, storage.ErrInvalidPath) {
 			return web.Abort(http.StatusNotFound)
@@ -145,15 +145,15 @@ func Resolve(r *web.Request) *web.Response {
 
 	svc := services.From(r)
 	origin := services.OriginFromRequest(r)
-	if trashedKey != "" {
+	if res.TrashedKey != "" {
 		item := models.TrashItem{
 			FolderID:     access.Folder.ID,
 			DeletedBy:    models.CurrentUser(r).ID,
-			OriginalPath: trashedOrig,
-			Name:         trashedName,
+			OriginalPath: res.TrashedOrigPath,
+			Name:         res.TrashedName,
 			Kind:         models.EntryKindFile,
-			Size:         trashedSize,
-			TrashKey:     trashedKey,
+			Size:         res.TrashedSize,
+			TrashKey:     res.TrashedKey,
 			DeletedAt:    date.Now(r),
 		}
 		if err := model.Create(r, &item); err != nil {
@@ -161,8 +161,8 @@ func Resolve(r *web.Request) *web.Response {
 		}
 		svc.PublishTrashItemAdded(r, access.Folder, item, origin)
 	}
-	if trashedOrig != "" {
-		svc.PublishFolderFilesChanged(r, access.Folder, origin, []string{trashedOrig}, nil, nil, nil)
+	if res.ChangedPath != "" {
+		svc.PublishFolderFilesChanged(r, access.Folder, origin, []string{res.ChangedPath}, nil, nil, nil)
 	}
 	svc.PublishConflictsChanged(r, access.Folder, origin)
 

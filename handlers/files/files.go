@@ -397,26 +397,28 @@ func Rename(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	oldPath := storage.CleanRel(input.Path)
+	oldPath := storage.CleanExact(input.Path)
 	renamed, err := box.Rename(root, input.Path, input.Name, trashed...)
 	if err != nil {
 		return mapStorageError("name", err)
 	}
 
-	svc.PublishFolderFilesChanged(
-		r,
-		access.Folder,
-		services.OriginFromRequest(r),
-		[]string{renamed},
-		[]string{oldPath},
-		[]realtime.RenameDelta{{From: oldPath, To: renamed}},
-		&realtime.ChangeSummary{
-			Action: "renamed",
-			Count:  1,
-			Name:   path.Base(oldPath),
-			ToName: path.Base(renamed),
-		},
-	)
+	if renamed != oldPath {
+		svc.PublishFolderFilesChanged(
+			r,
+			access.Folder,
+			services.OriginFromRequest(r),
+			[]string{renamed},
+			[]string{oldPath},
+			[]realtime.RenameDelta{{From: oldPath, To: renamed}},
+			&realtime.ChangeSummary{
+				Action: "renamed",
+				Count:  1,
+				Name:   path.Base(oldPath),
+				ToName: path.Base(renamed),
+			},
+		)
+	}
 
 	return backFrom(r, access.Folder.ID, input.Path, renamed)
 }
@@ -447,26 +449,28 @@ func Move(r *web.Request) *web.Response {
 	if err != nil {
 		return web.Fail(err)
 	}
-	oldPath := storage.CleanRel(input.Path)
+	oldPath := storage.CleanExact(input.Path)
 	moved, err := box.Move(root, input.Path, input.TargetDir, trashed...)
 	if err != nil {
 		return mapStorageError("target_dir", err)
 	}
 
-	svc.PublishFolderFilesChanged(
-		r,
-		access.Folder,
-		services.OriginFromRequest(r),
-		[]string{moved},
-		[]string{oldPath},
-		[]realtime.RenameDelta{{From: oldPath, To: moved}},
-		&realtime.ChangeSummary{
-			Action: "moved",
-			Count:  1,
-			Name:   path.Base(oldPath),
-			ToName: path.Base(moved),
-		},
-	)
+	if moved != oldPath {
+		svc.PublishFolderFilesChanged(
+			r,
+			access.Folder,
+			services.OriginFromRequest(r),
+			[]string{moved},
+			[]string{oldPath},
+			[]realtime.RenameDelta{{From: oldPath, To: moved}},
+			&realtime.ChangeSummary{
+				Action: "moved",
+				Count:  1,
+				Name:   path.Base(oldPath),
+				ToName: path.Base(moved),
+			},
+		)
+	}
 
 	return backFrom(r, access.Folder.ID, input.Path, moved)
 }

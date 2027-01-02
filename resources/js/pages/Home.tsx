@@ -1,4 +1,4 @@
-import { Form, Link } from '@inertiajs/react';
+import { Form, Link, router } from '@inertiajs/react';
 import { FolderPlusIcon, LockIcon, PlusIcon, Trash2Icon, UsersIcon } from 'lucide-react';
 import { useEffect, useState } from 'react';
 
@@ -117,6 +117,7 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
         if (msg.type === 'folders.changed') {
             const { action, folder, folder_id } = msg.payload;
             if (action === 'upsert' && folder) {
+                const existed = liveFolders.some((item) => item.id === folder.id);
                 setLiveFolders((prev) => {
                     const exists = prev.some((item) => item.id === folder.id);
                     const next = exists
@@ -124,6 +125,9 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                         : [...prev, folder];
                     return sortFolderCards(next);
                 });
+                if (!existed) {
+                    router.reload({ only: ['stats'] });
+                }
             } else if (action === 'remove') {
                 setLiveFolders((prev) => prev.filter((item) => item.id !== folder_id));
                 setLiveStats((prev) => {
@@ -139,6 +143,7 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                         storage: { ...prev.storage, total_bytes: total },
                     };
                 });
+                router.reload({ only: ['stats'] });
             }
             return;
         }
@@ -178,6 +183,7 @@ export default function Home({ folders, engineRunning = false, stats, notice, no
                     storage: { ...prev.storage, total_bytes: total },
                 };
             });
+            router.reload({ only: ['stats'] });
         }
     });
 

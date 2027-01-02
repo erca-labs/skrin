@@ -46,6 +46,24 @@ export default function ShareDrop({ slug, name, expiresAt, maxBytes, uploadedByt
     useEffect(() => setLiveUploadedBytes(uploadedBytes), [uploadedBytes]);
     useEffect(() => setLiveRemainingBytes(remainingBytes), [remainingBytes]);
 
+    function reloadQuota() {
+        router.reload({
+            only: ['uploadedBytes', 'remainingBytes', 'maxBytes'],
+            onSuccess: (page) => {
+                const nextProps = page.props as Partial<Props>;
+                if (nextProps.maxBytes !== undefined) {
+                    setLiveMaxBytes(nextProps.maxBytes);
+                }
+                if (nextProps.uploadedBytes !== undefined) {
+                    setLiveUploadedBytes(nextProps.uploadedBytes);
+                }
+                if (nextProps.remainingBytes !== undefined) {
+                    setLiveRemainingBytes(nextProps.remainingBytes);
+                }
+            },
+        });
+    }
+
     useShareRealtime(slug, {
         onMessage: (msg) => {
             if (msg.type !== 'share.drop') {
@@ -55,19 +73,13 @@ export default function ShareDrop({ slug, name, expiresAt, maxBytes, uploadedByt
             setLiveUploadedBytes(msg.payload.uploaded_bytes);
             setLiveRemainingBytes(msg.payload.remaining_bytes);
         },
-        onResync: () => {
-            router.reload({ only: ['uploadedBytes', 'remainingBytes', 'maxBytes'] });
-        },
+        onResync: reloadQuota,
         onRevoked: (payload) => {
             setRevokedReason(payload.reason);
         },
     });
 
-    useRefreshAfterUploads(
-        dropUploadQueue,
-        (target) => target.endpoint === endpoint,
-        () => router.reload({ only: ['uploadedBytes', 'remainingBytes', 'maxBytes'] }),
-    );
+    useRefreshAfterUploads(dropUploadQueue, (target) => target.endpoint === endpoint, reloadQuota);
 
     function enqueueFiles(picked: PickedFile[]) {
         if (revokedReason) {

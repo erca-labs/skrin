@@ -2,14 +2,16 @@ package services
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path"
-	"slices"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"go.laravel.com/date"
+	"go.laravel.com/db"
 	"go.laravel.com/model"
 	"go.laravel.com/web"
 
@@ -122,7 +124,7 @@ func (s *Services) PublishFolderFilesChanged(
 	}
 
 	for _, raw := range removedPaths {
-		p := storage.CleanRel(raw)
+		p := storage.CleanExact(raw)
 		if p == "" || storage.HasHiddenPart(p) {
 			continue
 		}
@@ -135,8 +137,9 @@ func (s *Services) PublishFolderFilesChanged(
 	}
 
 	seenUpsert := make(map[string]struct{}, len(changedPaths))
+	var primaryUpserts []storage.Entry
 	for _, raw := range changedPaths {
-		p := storage.CleanRel(raw)
+		p := storage.CleanExact(raw)
 		if p == "" || storage.HasHiddenPart(p) {
 			continue
 		}
@@ -152,8 +155,20 @@ func (s *Services) PublishFolderFilesChanged(
 		}
 		if ok {
 			upserts = append(upserts, entry)
+			primaryUpserts = append(primaryUpserts, entry)
 			if entry.Kind == "dir" {
 				affectedDirs[entry.Path] = struct{}{}
+			}
+			// Also upsert ancestor directories so newly created intermediate folders
+			// (e.g. from nested uploads or restores) appear live in parent listings.
+			for anc := parentRel(p); anc != ""; anc = parentRel(anc) {
+				if _, seen := seenUpsert[anc]; seen {
+					break
+				}
+				seenUpsert[anc] = struct{}{}
+				if ancEntry, ancOK, ancErr := s.Box.StatEntry(root, anc); ancErr == nil && ancOK {
+					upserts = append(upserts, ancEntry)
+				}
 			}
 		} else {
 			if _, dup := removedSet[p]; !dup {
@@ -200,7 +215,7 @@ func (s *Services) PublishFolderFilesChanged(
 	}
 
 	if summary == nil {
-		summary = inferSummary(upserts, removed, renames)
+		summary = inferSummary(primaryUpserts, removed, renames)
 	}
 
 	viewers, _ := s.FolderAudience(ctx, folder)
@@ -246,9 +261,9 @@ func (s *Services) publishMatchingViewShares(
 			continue
 		}
 
-		sharePrefix := storage.CleanRel(share.Path)
+		sharePrefix := storage.CleanExact(share.Path)
 		if share.Kind == models.EntryKindFile {
-			if slices.Contains(removed, sharePrefix) {
+			if isPathRemovedOrAncestor(sharePrefix, removed) {
 				s.Realtime.RevokeShare(share.ID, realtime.ReasonShareUnavailable)
 				continue
 			}
@@ -825,29 +840,37 @@ func (s *Services) PollEngineEventsOnce(ctx context.Context, timeout time.Durati
 
 	since := s.engineWatcher.cursor
 	if !s.engineWatcher.anchored {
-		since = 0
+		since = -1
 	}
 	events, nextCursor, err := s.Engine.PollEvents(ctx, since, timeout)
 	if err != nil {
+		// Reset anchor on poll failure so a fast Syncthing restart that resets
+		// subscription-local event IDs cannot stall subsequent polls.
+		s.engineWatcher.cursor = 0
+		s.engineWatcher.anchored = false
 		return err
+	}
+
+	if len(events) > 0 {
+		if handleErr := s.HandleEngineEvents(ctx, events); handleErr != nil {
+			return handleErr
+		}
 	}
 	s.engineWatcher.cursor = nextCursor
 	s.engineWatcher.anchored = true
-
-	if len(events) > 0 {
-		s.HandleEngineEvents(ctx, events)
-	}
 	return nil
 }
 
 // HandleEngineEvents translates normalized SyncEngine events into realtime hub broadcasts.
-func (s *Services) HandleEngineEvents(ctx context.Context, events []engine.Event) {
+func (s *Services) HandleEngineEvents(ctx context.Context, events []engine.Event) error {
 	if s == nil || s.Realtime == nil || len(events) == 0 {
-		return
+		return nil
 	}
 
 	type folderBatch struct {
 		paths       []string
+		seenPaths   map[string]struct{}
+		conflictRel []string
 		hasConflict bool
 		hasVersions bool
 		action      string
@@ -863,13 +886,13 @@ func (s *Services) HandleEngineEvents(ctx context.Context, events []engine.Event
 			}
 			batch := byFolder[folderID]
 			if batch == nil {
-				batch = &folderBatch{action: ev.Action}
+				batch = &folderBatch{action: ev.Action, seenPaths: make(map[string]struct{})}
 				byFolder[folderID] = batch
 			} else if ev.Action != "" && batch.action != ev.Action {
 				batch.action = "changed"
 			}
 			for _, p := range ev.Paths {
-				cleaned := storage.CleanRel(p)
+				cleaned := storage.CleanExact(p)
 				if cleaned == "" {
 					continue
 				}
@@ -879,12 +902,16 @@ func (s *Services) HandleEngineEvents(ctx context.Context, events []engine.Event
 				}
 				if strings.Contains(cleaned, ".sync-conflict-") {
 					batch.hasConflict = true
+					batch.conflictRel = append(batch.conflictRel, cleaned)
 					continue
 				}
 				if storage.HasHiddenPart(cleaned) {
 					continue
 				}
-				batch.paths = append(batch.paths, cleaned)
+				if _, dup := batch.seenPaths[cleaned]; !dup {
+					batch.seenPaths[cleaned] = struct{}{}
+					batch.paths = append(batch.paths, cleaned)
+				}
 				if ev.Action == "removed" || ev.Action == "changed" {
 					batch.hasVersions = true
 				}
@@ -901,16 +928,31 @@ func (s *Services) HandleEngineEvents(ctx context.Context, events []engine.Event
 		}
 	}
 
+	var firstErr error
 	for folderID, batch := range byFolder {
 		folder, err := model.Query[models.Folder]().
 			WhereEq("id", folderID).
 			WhereNull("deleted_at").
 			First(ctx)
 		if err != nil {
+			if _, notFound := errors.AsType[*db.NotFoundError](err); !notFound && firstErr == nil {
+				firstErr = err
+			}
 			continue
 		}
 		if root, err := s.Box.FolderRoot(folder.DiskPath); err == nil {
-			s.Box.InvalidateSize(root)
+			// Invalidate individual changed paths rather than root so an already-counted
+			// folderTree stays cached and PublishFolderFilesChanged emits updated sizes.
+			absPaths := make([]string, 0, len(batch.paths)+len(batch.conflictRel))
+			for _, p := range batch.paths {
+				absPaths = append(absPaths, filepath.Join(root, filepath.FromSlash(p)))
+			}
+			for _, p := range batch.conflictRel {
+				absPaths = append(absPaths, filepath.Join(root, filepath.FromSlash(p)))
+			}
+			if len(absPaths) > 0 {
+				s.Box.InvalidateSize(absPaths...)
+			}
 		}
 		if len(batch.paths) > 0 {
 			var summary *realtime.ChangeSummary
@@ -939,6 +981,7 @@ func (s *Services) HandleEngineEvents(ctx context.Context, events []engine.Event
 			s.PublishVersionsAndSyncedTrash(ctx, folder, "")
 		}
 	}
+	return firstErr
 }
 
 func (s *Services) folderCardForUser(ctx context.Context, userID int64, folder models.Folder) (realtime.FolderCardPayload, bool) {
@@ -1013,7 +1056,7 @@ func (s *Services) revokeSharesForMaker(ctx context.Context, folderID, makerID i
 }
 
 func parentRel(rel string) string {
-	rel = storage.CleanRel(rel)
+	rel = storage.CleanExact(rel)
 	if rel == "" {
 		return ""
 	}
@@ -1025,7 +1068,7 @@ func parentRel(rel string) string {
 }
 
 func relToShareRoot(p, sharePrefix string) (string, bool) {
-	p = storage.CleanRel(p)
+	p = storage.CleanExact(p)
 	if p == "" {
 		return "", false
 	}

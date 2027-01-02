@@ -40,6 +40,8 @@ type UserSubscription struct {
 	Revoked <-chan RevokedPayload
 	// Closed is closed when the hub shuts down or revokes this subscription.
 	Closed <-chan struct{}
+	// SessionID returns the subscriber's current session ID (updated across session regeneration).
+	SessionID func() string
 	// Close unsubscribes and releases resources. Safe to call more than once.
 	Close func()
 }
@@ -67,12 +69,25 @@ type AgentSubscription struct {
 
 type userSubscriber struct {
 	userID    int64
+	sessionMu sync.RWMutex
 	sessionID string
 	messages  chan Message
 	resync    chan struct{}
 	revoked   chan RevokedPayload
 	closed    chan struct{}
 	closeOnce sync.Once
+}
+
+func (s *userSubscriber) getSessionID() string {
+	s.sessionMu.RLock()
+	defer s.sessionMu.RUnlock()
+	return s.sessionID
+}
+
+func (s *userSubscriber) setSessionID(id string) {
+	s.sessionMu.Lock()
+	s.sessionID = id
+	s.sessionMu.Unlock()
 }
 
 func (s *userSubscriber) revoke(payload RevokedPayload) {
@@ -92,12 +107,24 @@ func (s *userSubscriber) shutdown() {
 }
 
 func (s *userSubscriber) enqueue(msg Message) {
+	if len(s.resync) > 0 {
+		return
+	}
 	select {
 	case s.messages <- msg:
 	default:
-		select {
-		case s.resync <- struct{}{}:
-		default:
+		// Drain older queued frames so stale pre-overflow frames cannot be applied
+		// after the client's resync catch-up refresh.
+		for {
+			select {
+			case <-s.messages:
+			default:
+				select {
+				case s.resync <- struct{}{}:
+				default:
+				}
+				return
+			}
 		}
 	}
 }
@@ -128,12 +155,22 @@ func (s *shareSubscriber) shutdown() {
 }
 
 func (s *shareSubscriber) enqueue(msg Message) {
+	if len(s.resync) > 0 {
+		return
+	}
 	select {
 	case s.messages <- msg:
 	default:
-		select {
-		case s.resync <- struct{}{}:
-		default:
+		for {
+			select {
+			case <-s.messages:
+			default:
+				select {
+				case s.resync <- struct{}{}:
+				default:
+				}
+				return
+			}
 		}
 	}
 }
@@ -157,6 +194,7 @@ type historyEntry struct {
 	seq      uint64
 	allUsers bool
 	users    map[int64]struct{}
+	folderID int64 // non-zero for folder-scoped events that must be purged on access revocation
 	shareID  int64
 	msg      Message
 }
@@ -248,11 +286,12 @@ func (h *Hub) SubscribeUser(userID int64, sessionID string, since uint64, client
 		h.mu.Unlock()
 		sub.shutdown()
 		return &UserSubscription{
-			Messages: sub.messages,
-			Resync:   sub.resync,
-			Revoked:  sub.revoked,
-			Closed:   sub.closed,
-			Close:    func() {},
+			Messages:  sub.messages,
+			Resync:    sub.resync,
+			Revoked:   sub.revoked,
+			Closed:    sub.closed,
+			SessionID: sub.getSessionID,
+			Close:     func() {},
 		}, HelloInfo{Seq: seq, ServerID: h.serverID}, nil
 	}
 
@@ -277,10 +316,11 @@ func (h *Hub) SubscribeUser(userID int64, sessionID string, since uint64, client
 
 	var unsubOnce sync.Once
 	return &UserSubscription{
-		Messages: sub.messages,
-		Resync:   sub.resync,
-		Revoked:  sub.revoked,
-		Closed:   sub.closed,
+		Messages:  sub.messages,
+		Resync:    sub.resync,
+		Revoked:   sub.revoked,
+		Closed:    sub.closed,
+		SessionID: sub.getSessionID,
 		Close: func() {
 			unsubOnce.Do(func() {
 				h.mu.Lock()
@@ -363,7 +403,9 @@ func (h *Hub) replayLocked(since uint64, clientServerID string, match func(histo
 		info.Resync = true
 		return info, nil
 	}
-	if since == 0 {
+	// A fresh connection sends neither a cursor nor a server ID.
+	// A reconnect that initially connected at seq=0 carries clientServerID and must replay events > 0.
+	if since == 0 && clientServerID == "" {
 		return info, nil
 	}
 	if since > h.seq {
@@ -387,13 +429,24 @@ func (h *Hub) replayLocked(since uint64, clientServerID string, match func(histo
 			replay = append(replay, entry.msg)
 		}
 	}
+	// Advertise the client's resumed cursor in hello when replay frames follow so
+	// dropping mid-replay resumes from the last actually delivered frame.
+	if len(replay) > 0 {
+		info.Seq = since
+	}
 
 	return info, replay
 }
 
 // PublishToUsers broadcasts msg immediately to the listed user IDs.
 func (h *Hub) PublishToUsers(userIDs []int64, msg Message) uint64 {
-	if len(userIDs) == 0 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.publishToUsersLocked(userIDs, msg, folderIDOfMessage(msg))
+}
+
+func (h *Hub) publishToUsersLocked(userIDs []int64, msg Message, folderID int64) uint64 {
+	if h.closed || len(userIDs) == 0 {
 		return 0
 	}
 
@@ -407,18 +460,13 @@ func (h *Hub) PublishToUsers(userIDs []int64, msg Message) uint64 {
 		return 0
 	}
 
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.closed {
-		return 0
-	}
-
 	h.seq++
 	msg.Seq = h.seq
 	h.appendHistoryLocked(historyEntry{
-		seq:   h.seq,
-		users: userSet,
-		msg:   msg,
+		seq:      h.seq,
+		users:    userSet,
+		folderID: folderID,
+		msg:      msg,
 	})
 
 	for uid := range userSet {
@@ -457,13 +505,13 @@ func (h *Hub) PublishToAllUsers(msg Message) uint64 {
 
 // PublishToShare broadcasts msg immediately to all WebSocket subscribers watching shareID.
 func (h *Hub) PublishToShare(shareID int64, msg Message) uint64 {
-	if shareID <= 0 {
-		return 0
-	}
-
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if h.closed {
+	return h.publishToShareLocked(shareID, msg)
+}
+
+func (h *Hub) publishToShareLocked(shareID int64, msg Message) uint64 {
+	if h.closed || shareID <= 0 {
 		return 0
 	}
 
@@ -491,6 +539,22 @@ func (h *Hub) appendHistoryLocked(entry historyEntry) {
 	h.history = append(h.history, entry)
 }
 
+// RebindSession updates active WebSocket subscriptions for userID from oldSessionID to newSessionID
+// when a session ID is regenerated (e.g. during password change).
+func (h *Hub) RebindSession(userID int64, oldSessionID, newSessionID string) {
+	if oldSessionID == "" || newSessionID == "" || oldSessionID == newSessionID {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+
+	for sub := range h.users[userID] {
+		if sub.getSessionID() == oldSessionID {
+			sub.setSessionID(newSessionID)
+		}
+	}
+}
+
 // RevokeUser sends a revoked event and closes all browser WebSockets and skrin-agent streams for userID.
 func (h *Hub) RevokeUser(userID int64, reason string) {
 	h.mu.Lock()
@@ -498,6 +562,7 @@ func (h *Hub) RevokeUser(userID int64, reason string) {
 	delete(h.users, userID)
 	agentSubs := h.agents[userID]
 	delete(h.agents, userID)
+	h.purgeUserFromPendingAndHistoryLocked(userID, 0)
 	h.mu.Unlock()
 
 	payload := RevokedPayload{Scope: ScopeAccount, Reason: reason}
@@ -519,7 +584,7 @@ func (h *Hub) RevokeSession(userID int64, sessionID, reason string) {
 	h.mu.Lock()
 	if subs := h.users[userID]; subs != nil {
 		for sub := range subs {
-			if sub.sessionID == sessionID {
+			if sub.getSessionID() == sessionID {
 				delete(subs, sub)
 				revoked = append(revoked, sub)
 			}
@@ -544,7 +609,7 @@ func (h *Hub) RevokeOtherSessions(userID int64, keepSessionID, reason string) {
 	h.mu.Lock()
 	if subs := h.users[userID]; subs != nil {
 		for sub := range subs {
-			if keepSessionID == "" || sub.sessionID != keepSessionID {
+			if keepSessionID == "" || sub.getSessionID() != keepSessionID {
 				delete(subs, sub)
 				revoked = append(revoked, sub)
 			}
@@ -561,22 +626,45 @@ func (h *Hub) RevokeOtherSessions(userID int64, keepSessionID, reason string) {
 	}
 }
 
-// RevokeFolderAccess sends a folder-scoped revoked event and closes browser WebSockets
-// for the affected users, ensuring no connection remains open with stale folder access.
+// RevokeFolderAccess sends a folder-scoped revoked event, closes browser WebSockets
+// for the affected users, removes them from any pending or retained folder events,
+// and records a replayable folder-removal event so disconnected users reconcile on reconnect.
 func (h *Hub) RevokeFolderAccess(folderID int64, userIDs []int64, reason string) {
-	if len(userIDs) == 0 {
+	cleanUsers := dedupeUserIDs(userIDs)
+	if len(cleanUsers) == 0 {
 		return
 	}
 	var revoked []*userSubscriber
 
 	h.mu.Lock()
-	for _, uid := range userIDs {
+	for _, uid := range cleanUsers {
 		if subs := h.users[uid]; subs != nil {
 			for sub := range subs {
 				revoked = append(revoked, sub)
 			}
 			delete(h.users, uid)
 		}
+		h.purgeUserFromPendingAndHistoryLocked(uid, folderID)
+	}
+	// Record a replayable folder removal for disconnected users (does not carry file metadata).
+	userSet := make(map[int64]struct{}, len(cleanUsers))
+	for _, uid := range cleanUsers {
+		userSet[uid] = struct{}{}
+	}
+	if !h.closed {
+		h.seq++
+		h.appendHistoryLocked(historyEntry{
+			seq:   h.seq,
+			users: userSet,
+			msg: Message{
+				Type: TypeFoldersChanged,
+				Seq:  h.seq,
+				Payload: FoldersChangedPayload{
+					Action:   "remove",
+					FolderID: folderID,
+				},
+			},
+		})
 	}
 	h.mu.Unlock()
 
@@ -586,11 +674,57 @@ func (h *Hub) RevokeFolderAccess(folderID int64, userIDs []int64, reason string)
 	}
 }
 
+// purgeUserFromPendingAndHistoryLocked strips userID from pending coalesced folder batches
+// and retained replay history entries matching folderID (or all folders when folderID == 0).
+func (h *Hub) purgeUserFromPendingAndHistoryLocked(userID, folderID int64) {
+	for key, pending := range h.pendingFold {
+		if folderID != 0 && key.folderID != folderID {
+			continue
+		}
+		filtered := pending.userIDs[:0]
+		for _, uid := range pending.userIDs {
+			if uid != userID {
+				filtered = append(filtered, uid)
+			}
+		}
+		pending.userIDs = filtered
+		if len(pending.userIDs) == 0 {
+			if pending.timer != nil {
+				pending.timer.Stop()
+			}
+			delete(h.pendingFold, key)
+		}
+	}
+	for i := range h.history {
+		entry := &h.history[i]
+		if entry.shareID != 0 {
+			continue
+		}
+		if folderID != 0 && entry.folderID != folderID {
+			continue
+		}
+		delete(entry.users, userID)
+	}
+}
+
 // RevokeShare sends a share-scoped revoked event and closes all WebSockets watching shareID.
 func (h *Hub) RevokeShare(shareID int64, reason string) {
 	h.mu.Lock()
 	subs := h.shares[shareID]
 	delete(h.shares, shareID)
+	for key, pending := range h.pendingShr {
+		if key.shareID == shareID {
+			if pending.timer != nil {
+				pending.timer.Stop()
+			}
+			delete(h.pendingShr, key)
+		}
+	}
+	for i := range h.history {
+		if h.history[i].shareID == shareID {
+			h.history[i].shareID = -1 // never replay revoked share data
+		}
+	}
 	h.mu.Unlock()
 
 	payload := RevokedPayload{Scope: ScopeShare, Reason: reason}
@@ -797,6 +931,26 @@ func (h *Hub) Close() {
 	for _, sub := range agentSubs {
 		sub.revoke()
 	}
+}
+
+func folderIDOfMessage(msg Message) int64 {
+	switch p := msg.Payload.(type) {
+	case FolderEntriesPayload:
+		return p.FolderID
+	case *FolderEntriesPayload:
+		if p != nil {
+			return p.FolderID
+		}
+	case HistoryChangedPayload:
+		return p.FolderID
+	case ConflictsChangedPayload:
+		return p.FolderID
+	case FoldersChangedPayload:
+		if p.Action == "upsert" {
+			return p.FolderID
+		}
+	}
+	return 0
 }
 
 func dedupeUserIDs(ids []int64) []int64 {

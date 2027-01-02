@@ -40,14 +40,22 @@ func TestHubMonotonicSeqIsolationAndReplay(t *testing.T) {
 	default:
 	}
 
-	// Reconnecting user 1 from seq 1 with matching server ID replays only seq 3 (not user 2's seq 2).
+	// Reconnecting user 1 from seq 1 with matching server ID replays only seq 3 (not user 2's seq 2),
+	// and advertises since (1) in hello so dropping mid-replay never skips undelivered frames.
 	subA2, helloA2, replayA2 := hub.SubscribeUser(1, "sess-a", 1, hub.ServerID())
 	defer subA2.Close()
-	if helloA2.Resync {
-		t.Fatalf("expected no resync within replay window")
+	if helloA2.Resync || helloA2.Seq != 1 {
+		t.Fatalf("expected no resync and hello.Seq=1 before replay, got %+v", helloA2)
 	}
 	if len(replayA2) != 1 || replayA2[0].Seq != 3 {
 		t.Fatalf("replayA2 = %+v, want single seq 3", replayA2)
+	}
+
+	// Reconnecting from seq=0 WITH a matching server ID must still replay events > 0.
+	subZero, helloZero, replayZero := hub.SubscribeUser(1, "sess-a", 0, hub.ServerID())
+	defer subZero.Close()
+	if helloZero.Resync || len(replayZero) != 2 || replayZero[0].Seq != 1 || replayZero[1].Seq != 3 {
+		t.Fatalf("zero-cursor reconnect got hello=%+v replay=%+v", helloZero, replayZero)
 	}
 
 	// Reconnecting after server restart (different server ID) forces resync.
@@ -79,10 +87,70 @@ func TestHubSlowConsumerSignalsResync(t *testing.T) {
 		hub.PublishToUsers([]int64{1}, Message{Type: TypeDevicesChanged})
 	}
 
+	// Overflow drains stale queued messages before signaling resync.
+	if len(sub.Messages) != 0 {
+		t.Fatalf("expected stale queued messages to be drained on overflow, got %d", len(sub.Messages))
+	}
 	select {
 	case <-sub.Resync:
 	default:
 		t.Fatal("expected Resync signal after subscriber queue overflow")
+	}
+}
+
+func TestHubCoalesceDropsDeletedRenameTargetAndPurgesRevokedFolderHistory(t *testing.T) {
+	hub := NewHub(Options{
+		DebounceWindow:  25 * time.Millisecond,
+		MaxCoalesceWait: 100 * time.Millisecond,
+	})
+	defer hub.Close()
+
+	sub, _, _ := hub.SubscribeUser(1, "sess-1", 0, "")
+	defer sub.Close()
+
+	// Rename A -> B then delete B in the same burst must not keep stale rename A -> B.
+	hub.PublishFolderEntries([]int64{1, 2}, "tab-1", FolderEntriesPayload{
+		FolderID:   9,
+		FolderName: "Shared",
+		Upserts:    []storage.Entry{{Name: "B", Path: "B", Kind: "file", Size: 10}},
+		Removed:    []string{"A"},
+		Renames:    []RenameDelta{{From: "A", To: "B"}},
+	})
+	hub.PublishFolderEntries([]int64{1, 2}, "tab-1", FolderEntriesPayload{
+		FolderID:   9,
+		FolderName: "Shared",
+		Removed:    []string{"B"},
+	})
+
+	// Revoke user 2's access to folder 9 BEFORE the pending batch flushes!
+	hub.RevokeFolderAccess(9, []int64{2}, ReasonFolderUnshared)
+
+	msg := recvMsgTimeout(t, sub.Messages, time.Second)
+	p := msg.Payload.(FolderEntriesPayload)
+	if len(p.Renames) != 0 {
+		t.Fatalf("expected stale rename A->B pruned after deleting B, got %+v", p.Renames)
+	}
+
+	// Disconnected user 2 reconnecting from seq=0 must receive folder removal and NEVER folder 9 entries.
+	sub2, hello2, replay2 := hub.SubscribeUser(2, "sess-2", 0, hub.ServerID())
+	defer sub2.Close()
+	if hello2.Resync {
+		t.Fatalf("unexpected resync: %+v", hello2)
+	}
+	sawRemoval := false
+	for _, rm := range replay2 {
+		if rm.Type == TypeFolderEntries {
+			t.Fatalf("revoked user 2 received leaked folder entries in replay: %+v", rm)
+		}
+		if rm.Type == TypeFoldersChanged {
+			fp := rm.Payload.(FoldersChangedPayload)
+			if fp.Action == "remove" && fp.FolderID == 9 {
+				sawRemoval = true
+			}
+		}
+	}
+	if !sawRemoval {
+		t.Fatalf("expected disconnected revoked user 2 to receive folder removal in replay, got %+v", replay2)
 	}
 }
 

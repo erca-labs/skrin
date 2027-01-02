@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"go.laravel.com/model"
+	"go.laravel.com/session"
 	"go.laravel.com/web"
 
 	rt "app/internal/realtime"
@@ -115,6 +116,7 @@ func Connect(r *web.Request) *web.Response {
 	}
 
 	userID := current.ID
+	userAuthID := current.AuthIdentifier()
 	sessionID := r.Session().ID()
 	since, serverID := ParseCursor(r)
 	svc := services.From(r)
@@ -133,8 +135,9 @@ func Connect(r *web.Request) *web.Response {
 		sub, hello, replay := svc.Realtime.SubscribeUser(userID, sessionID, since, serverID)
 		defer sub.Close()
 
-		// Revalidate after subscribing so an account block/removal racing the handshake
-		// never leaves a revoked socket open.
+		// Revalidate account and session after subscribing so a block/removal,
+		// logout, or remote session revocation racing the handshake never leaves
+		// a revoked socket open.
 		freshUser, err := model.Query[models.User]().Find(appCtx, userID)
 		if err != nil || freshUser.IsBlocked() {
 			reason := rt.ReasonAccountBlocked
@@ -144,6 +147,13 @@ func Connect(r *web.Request) *web.Response {
 			SendRevokedAndClose(hr.Context(), conn, rt.RevokedPayload{
 				Scope:  rt.ScopeAccount,
 				Reason: reason,
+			})
+			return
+		}
+		if !isSessionActive(appCtx, svc, sub.SessionID(), userAuthID) {
+			SendRevokedAndClose(hr.Context(), conn, rt.RevokedPayload{
+				Scope:  rt.ScopeSession,
+				Reason: rt.ReasonSessionRevoked,
 			})
 			return
 		}
@@ -157,8 +167,31 @@ func Connect(r *web.Request) *web.Response {
 			Closed:       sub.Closed,
 			PingInterval: svc.WSPingInterval,
 			PongTimeout:  svc.WSPongTimeout,
+			CheckSession: func(ctx context.Context) bool {
+				return isSessionActive(ctx, svc, sub.SessionID(), userAuthID)
+			},
 		})
 	}))(r)
+}
+
+// isSessionActive performs a read-only check against the session store to verify
+// that sessionID still exists, has not expired, and belongs to userAuthID.
+func isSessionActive(ctx context.Context, svc *services.Services, sessionID, userAuthID string) bool {
+	store := svc.SessionStore()
+	if store == nil || sessionID == "" {
+		return true
+	}
+	raw, err := store.Read(ctx, sessionID)
+	if err != nil {
+		// Transient store error: fail open for this tick rather than kicking everyone out.
+		return true
+	}
+	if raw == nil {
+		return false
+	}
+	s := session.New(sessionID, raw)
+	uid, ok := s.Value[string](session.UserIDKey)
+	return ok && uid == userAuthID
 }
 
 // LoopConfig configures a WebSocket read/write/heartbeat session loop.
@@ -172,6 +205,7 @@ type LoopConfig struct {
 	ExpiresAt    *time.Time
 	PingInterval time.Duration
 	PongTimeout  time.Duration
+	CheckSession func(context.Context) bool
 }
 
 type clientFrame struct {
@@ -254,6 +288,23 @@ func ServeLoop(parentCtx context.Context, conn *websocket.Conn, cfg LoopConfig) 
 	}
 
 	for {
+		// Prioritize revocation and overflow resync signals before normal messages.
+		select {
+		case payload := <-cfg.Revoked:
+			SendRevokedAndClose(ctx, conn, payload)
+			return
+		case <-cfg.Resync:
+			if err := writeMessage(ctx, conn, rt.Message{
+				Type:     rt.TypeResync,
+				ServerID: cfg.Hello.ServerID,
+				Payload:  rt.ResyncPayload{Reason: "overflow"},
+			}); err != nil {
+				return
+			}
+			continue
+		default:
+		}
+
 		select {
 		case <-ctx.Done():
 			_ = conn.Close(websocket.StatusGoingAway, "closing")
@@ -278,10 +329,6 @@ func ServeLoop(parentCtx context.Context, conn *websocket.Conn, cfg LoopConfig) 
 				Reason: rt.ReasonShareExpired,
 			})
 			return
-		case msg := <-cfg.Messages:
-			if err := writeMessage(ctx, conn, msg); err != nil {
-				return
-			}
 		case <-cfg.Resync:
 			if err := writeMessage(ctx, conn, rt.Message{
 				Type:     rt.TypeResync,
@@ -290,11 +337,22 @@ func ServeLoop(parentCtx context.Context, conn *websocket.Conn, cfg LoopConfig) 
 			}); err != nil {
 				return
 			}
+		case msg := <-cfg.Messages:
+			if err := writeMessage(ctx, conn, msg); err != nil {
+				return
+			}
 		case <-pongCh:
 			if err := writeMessage(ctx, conn, rt.Message{Type: "pong"}); err != nil {
 				return
 			}
 		case <-pingTicker.C:
+			if cfg.CheckSession != nil && !cfg.CheckSession(ctx) {
+				SendRevokedAndClose(ctx, conn, rt.RevokedPayload{
+					Scope:  rt.ScopeSession,
+					Reason: rt.ReasonSessionRevoked,
+				})
+				return
+			}
 			pingCtx, pingCancel := context.WithTimeout(ctx, pongTimeout)
 			err := conn.Ping(pingCtx)
 			pingCancel()

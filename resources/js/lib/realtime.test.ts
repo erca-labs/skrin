@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vite-plus/test';
 
 import { getClientId, isOwnOrigin, RealtimeClient, type RealtimeMessage, setClientIdForTesting } from '@/lib/realtime';
 
@@ -87,11 +87,18 @@ describe('RealtimeClient', () => {
         vi.advanceTimersByTime(1);
         expect(FakeWebSocket.instances).toHaveLength(3);
 
-        // Server restarted (new server_id) triggers single resync catch-up.
+        // Server restarted (new server_id) triggers single resync catch-up and resets seq to new server's cursor.
         const ws3 = FakeWebSocket.instances[2];
         ws3.open();
         ws3.receive({ type: 'hello', seq: 1, server_id: 'srv-2', payload: { resync: true } });
         expect(resyncs).toEqual(['server_restarted']);
+
+        // Subsequent reconnect must carry since=1&server=srv-2 (NOT stale since=7 from srv-1).
+        ws3.close();
+        vi.advanceTimersByTime(100);
+        expect(FakeWebSocket.instances).toHaveLength(4);
+        expect(FakeWebSocket.instances[3].url).toContain('since=1');
+        expect(FakeWebSocket.instances[3].url).toContain('server=srv-2');
 
         client.stop();
     });

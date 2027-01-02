@@ -122,10 +122,11 @@ export default function Trash({
             });
         }
 
-        if (syncedFolderId !== undefined && Array.isArray(nextSyncedItems)) {
+        if (syncedFolderId !== undefined) {
+            const nextSynced = nextSyncedItems ?? [];
             setLiveSynced((prev) => [
                 ...(prev ?? []).filter((item) => item.folder_id !== syncedFolderId),
-                ...nextSyncedItems,
+                ...nextSynced,
             ]);
         } else if (removedSynced.length > 0) {
             setLiveSynced((prev) =>

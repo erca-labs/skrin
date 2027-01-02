@@ -8,6 +8,8 @@ import (
 	"go.laravel.com/middleware"
 	"go.laravel.com/session"
 	"go.laravel.com/web"
+
+	"app/services"
 )
 
 // startSession starts the session like the framework's middleware, except that
@@ -21,8 +23,11 @@ type startSession struct {
 
 func (m startSession) Handle(r *web.Request, next web.Next) *web.Response {
 	start := m.StartSession
-	if start.Store != nil && isBackground(r) {
-		start.Store = readOnlyStore{start.Store}
+	if start.Store != nil {
+		services.From(r).SetSessionStore(start.Store)
+		if isBackground(r) {
+			start.Store = readOnlyStore{start.Store}
+		}
 	}
 
 	return start.Handle(r, next)

@@ -34,6 +34,8 @@ type pendingShareDelta struct {
 }
 
 // PublishFolderEntries coalesces rapid entry deltas per (folderID, origin) before broadcasting.
+// Any pending batch for the same folder from a different origin is flushed first so mutation
+// order across origins is strictly preserved.
 func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload FolderEntriesPayload) {
 	cleanUsers := dedupeUserIDs(userIDs)
 	if len(cleanUsers) == 0 {
@@ -43,10 +45,13 @@ func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload Folde
 	key := folderCoalesceKey{folderID: payload.FolderID, origin: origin}
 
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.closed {
-		h.mu.Unlock()
 		return
 	}
+
+	// Preserve strict chronological ordering across different origins for the same folder.
+	h.flushOtherFolderOriginsLocked(payload.FolderID, origin)
 
 	now := time.Now()
 	pending, exists := h.pendingFold[key]
@@ -69,15 +74,11 @@ func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload Folde
 			pending.timer.Stop()
 		}
 		delete(h.pendingFold, key)
-		outUsers := pending.userIDs
-		outPayload := pending.payload
-		h.mu.Unlock()
-
-		h.PublishToUsers(outUsers, Message{
+		h.publishToUsersLocked(pending.userIDs, Message{
 			Type:    TypeFolderEntries,
 			Origin:  origin,
-			Payload: outPayload,
-		})
+			Payload: pending.payload,
+		}, payload.FolderID)
 		return
 	}
 	if remaining := h.maxCoalesceWait - elapsed; remaining < delay {
@@ -92,30 +93,51 @@ func (h *Hub) PublishFolderEntries(userIDs []int64, origin string, payload Folde
 	pending.timer = time.AfterFunc(delay, func() {
 		h.flushFolderDelta(key, token)
 	})
-	h.mu.Unlock()
+}
+
+func (h *Hub) flushOtherFolderOriginsLocked(folderID int64, keepOrigin string) {
+	type item struct {
+		key     folderCoalesceKey
+		pending *pendingFolderDelta
+	}
+	var toFlush []item
+	for k, p := range h.pendingFold {
+		if k.folderID == folderID && k.origin != keepOrigin {
+			toFlush = append(toFlush, item{key: k, pending: p})
+		}
+	}
+	slices.SortFunc(toFlush, func(a, b item) int {
+		return a.pending.firstAt.Compare(b.pending.firstAt)
+	})
+	for _, it := range toFlush {
+		if it.pending.timer != nil {
+			it.pending.timer.Stop()
+		}
+		delete(h.pendingFold, it.key)
+		h.publishToUsersLocked(it.pending.userIDs, Message{
+			Type:    TypeFolderEntries,
+			Origin:  it.key.origin,
+			Payload: it.pending.payload,
+		}, folderID)
+	}
 }
 
 func (h *Hub) flushFolderDelta(key folderCoalesceKey, token uint64) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.closed {
-		h.mu.Unlock()
 		return
 	}
 	pending, ok := h.pendingFold[key]
 	if !ok || pending.seqToken != token {
-		h.mu.Unlock()
 		return
 	}
 	delete(h.pendingFold, key)
-	outUsers := pending.userIDs
-	outPayload := pending.payload
-	h.mu.Unlock()
-
-	h.PublishToUsers(outUsers, Message{
+	h.publishToUsersLocked(pending.userIDs, Message{
 		Type:    TypeFolderEntries,
 		Origin:  key.origin,
-		Payload: outPayload,
-	})
+		Payload: pending.payload,
+	}, key.folderID)
 }
 
 // PublishShareEntries coalesces rapid public-share entry deltas per (shareID, origin) before broadcasting.
@@ -127,10 +149,12 @@ func (h *Hub) PublishShareEntries(shareID int64, origin string, payload ShareEnt
 	key := shareCoalesceKey{shareID: shareID, origin: origin}
 
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.closed {
-		h.mu.Unlock()
 		return
 	}
+
+	h.flushOtherShareOriginsLocked(shareID, origin)
 
 	now := time.Now()
 	pending, exists := h.pendingShr[key]
@@ -151,13 +175,10 @@ func (h *Hub) PublishShareEntries(shareID int64, origin string, payload ShareEnt
 			pending.timer.Stop()
 		}
 		delete(h.pendingShr, key)
-		outPayload := pending.payload
-		h.mu.Unlock()
-
-		h.PublishToShare(shareID, Message{
+		h.publishToShareLocked(shareID, Message{
 			Type:    TypeShareEntries,
 			Origin:  origin,
-			Payload: outPayload,
+			Payload: pending.payload,
 		})
 		return
 	}
@@ -173,28 +194,50 @@ func (h *Hub) PublishShareEntries(shareID int64, origin string, payload ShareEnt
 	pending.timer = time.AfterFunc(delay, func() {
 		h.flushShareDelta(key, token)
 	})
-	h.mu.Unlock()
+}
+
+func (h *Hub) flushOtherShareOriginsLocked(shareID int64, keepOrigin string) {
+	type item struct {
+		key     shareCoalesceKey
+		pending *pendingShareDelta
+	}
+	var toFlush []item
+	for k, p := range h.pendingShr {
+		if k.shareID == shareID && k.origin != keepOrigin {
+			toFlush = append(toFlush, item{key: k, pending: p})
+		}
+	}
+	slices.SortFunc(toFlush, func(a, b item) int {
+		return a.pending.firstAt.Compare(b.pending.firstAt)
+	})
+	for _, it := range toFlush {
+		if it.pending.timer != nil {
+			it.pending.timer.Stop()
+		}
+		delete(h.pendingShr, it.key)
+		h.publishToShareLocked(shareID, Message{
+			Type:    TypeShareEntries,
+			Origin:  it.key.origin,
+			Payload: it.pending.payload,
+		})
+	}
 }
 
 func (h *Hub) flushShareDelta(key shareCoalesceKey, token uint64) {
 	h.mu.Lock()
+	defer h.mu.Unlock()
 	if h.closed {
-		h.mu.Unlock()
 		return
 	}
 	pending, ok := h.pendingShr[key]
 	if !ok || pending.seqToken != token {
-		h.mu.Unlock()
 		return
 	}
 	delete(h.pendingShr, key)
-	outPayload := pending.payload
-	h.mu.Unlock()
-
-	h.PublishToShare(key.shareID, Message{
+	h.publishToShareLocked(key.shareID, Message{
 		Type:    TypeShareEntries,
 		Origin:  key.origin,
-		Payload: outPayload,
+		Payload: pending.payload,
 	})
 }
 
@@ -228,7 +271,7 @@ func mergeFolderEntries(base, next FolderEntriesPayload) FolderEntriesPayload {
 	}
 
 	out.Upserts, out.Removed = mergeEntriesAndRemovals(base.Upserts, base.Removed, next.Upserts, next.Removed)
-	out.Renames = mergeRenames(base.Renames, next.Renames)
+	out.Renames = mergeRenames(base.Renames, next.Renames, next.Removed)
 
 	if next.FolderBytes != nil {
 		v := *next.FolderBytes
@@ -275,7 +318,7 @@ func mergeShareEntries(base, next ShareEntriesPayload) ShareEntriesPayload {
 		out.Size = &v
 	}
 	out.Upserts, out.Removed = mergeEntriesAndRemovals(base.Upserts, base.Removed, next.Upserts, next.Removed)
-	out.Renames = mergeRenames(base.Renames, next.Renames)
+	out.Renames = mergeRenames(base.Renames, next.Renames, next.Removed)
 	out.Summary = mergeSummary(base.Summary, next.Summary)
 	return out
 }
@@ -323,14 +366,28 @@ func mergeEntriesAndRemovals(baseUpserts []storage.Entry, baseRemoved []string, 
 	return upserts, removed
 }
 
-func mergeRenames(base, next []RenameDelta) []RenameDelta {
-	if len(base) == 0 {
-		return slices.Clone(next)
+func mergeRenames(base, next []RenameDelta, nextRemoved []string) []RenameDelta {
+	out := make([]RenameDelta, 0, len(base)+len(next))
+	nextFromSet := make(map[string]struct{}, len(next))
+	for _, r := range next {
+		nextFromSet[r.From] = struct{}{}
 	}
-	if len(next) == 0 {
-		return slices.Clone(base)
+	removedSet := make(map[string]struct{}, len(nextRemoved))
+	for _, p := range nextRemoved {
+		removedSet[p] = struct{}{}
 	}
-	out := slices.Clone(base)
+
+	// Retain prior renames unless their destination was subsequently deleted
+	// (without being chained into a further rename in next).
+	for _, r := range base {
+		if _, deleted := removedSet[r.To]; deleted {
+			if _, chained := nextFromSet[r.To]; !chained {
+				continue
+			}
+		}
+		out = append(out, r)
+	}
+
 	for _, r := range next {
 		chained := false
 		for i := range out {

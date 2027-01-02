@@ -71,6 +71,6 @@ type SyncEngine interface {
 	FolderStatus(ctx context.Context, folderID string) (FolderStatus, error)
 	ListConflicts(ctx context.Context, folderID string) ([]string, error)
 	// PollEvents waits up to timeout for normalized engine events newer than since.
-	// Passing since <= 0 anchors to the current latest event ID without replaying older history.
+	// Passing since < 0 anchors to the current latest filtered event ID without replaying older history.
 	PollEvents(ctx context.Context, since int64, timeout time.Duration) ([]Event, int64, error)
 }

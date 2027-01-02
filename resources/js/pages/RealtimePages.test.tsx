@@ -1,5 +1,6 @@
+import { router } from '@inertiajs/react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, beforeEach, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vite-plus/test';
 
 import { RealtimeToastViewport } from '@/components/RealtimeToast';
 import { appRealtime, getShareRealtimeClientForTesting, setClientIdForTesting } from '@/lib/realtime';
@@ -28,6 +29,7 @@ afterEach(() => {
 test('Home patches engine status, conflicts, folders, and sizes live without /status polling', () => {
     vi.useFakeTimers();
     const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const reloadSpy = vi.spyOn(router, 'reload').mockImplementation(() => undefined);
 
     render(
         <Home
@@ -78,6 +80,7 @@ test('Home patches engine status, conflicts, folders, and sizes live without /st
     expect(screen.getByText('2 files have two versions.')).toBeInTheDocument();
     expect(screen.getByText('Family')).toBeInTheDocument();
     expect(screen.getByRole('cell', { name: '4.9 KB' })).toBeInTheDocument();
+    expect(reloadSpy).toHaveBeenCalledWith({ only: ['stats'] });
 
     vi.useRealTimers();
 });

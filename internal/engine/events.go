@@ -19,17 +19,19 @@ type rawSyncthingEvent struct {
 }
 
 // PollEvents long-polls Syncthing's /rest/events endpoint and translates events into
-// engine-agnostic Event values. When since <= 0, it anchors to the latest event ID
-// without replaying historical events from before Skrin started listening.
+// engine-agnostic Event values. When since < 0, it anchors to the latest event ID
+// of the filtered stream without replaying historical events from before Skrin started listening.
 func (s *Syncthing) PollEvents(ctx context.Context, since int64, timeout time.Duration) ([]Event, int64, error) {
 	if s == nil {
 		return nil, since, nil
 	}
 
-	anchoring := since <= 0
+	anchoring := since < 0
 	var endpoint string
 	if anchoring {
-		endpoint = "/rest/events?since=0&limit=1&timeout=0"
+		// Use the same events= filter as subsequent polls because Syncthing numbers
+		// event IDs independently per filter subscription.
+		endpoint = fmt.Sprintf("/rest/events?since=0&limit=1&timeout=0&events=%s", syncthingEventTypes)
 	} else {
 		secs := max(1, int(timeout.Seconds()))
 		endpoint = fmt.Sprintf("/rest/events?since=%d&timeout=%d&events=%s", since, secs, syncthingEventTypes)
@@ -66,6 +68,7 @@ func (s *Syncthing) PollEvents(ctx context.Context, since int64, timeout time.Du
 
 	cursor := since
 	if anchoring {
+		cursor = 0
 		for _, ev := range rawEvents {
 			if ev.ID > cursor {
 				cursor = ev.ID
@@ -210,10 +213,13 @@ func normalizeSyncthingEvent(raw rawSyncthingEvent) (Event, bool) {
 }
 
 func cleanEventPath(raw string) string {
-	s := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	s := strings.ReplaceAll(raw, "\\", "/")
 	s = strings.TrimPrefix(s, "/")
+	if s == "" || strings.ContainsRune(s, '\x00') {
+		return ""
+	}
 	cleaned := path.Clean(s)
-	if cleaned == "." || cleaned == "" || strings.HasPrefix(cleaned, "..") {
+	if cleaned == "." || cleaned == "" || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
 		return ""
 	}
 	return cleaned

@@ -2,6 +2,8 @@ import { useSyncExternalStore } from 'react';
 
 import type { ChangeSummary, FolderEntriesPayload } from '@/lib/realtime';
 
+export type ToastPauseReason = 'hover' | 'focus';
+
 export interface ToastItem {
     id: string;
     message: string;
@@ -19,6 +21,7 @@ const MAX_TOASTS = 3;
 let nextToastId = 1;
 let toasts: ToastItem[] = [];
 const timers = new Map<string, number>();
+const pauseReasons = new Map<string, Set<ToastPauseReason>>();
 const listeners = new Set<() => void>();
 
 function notify(): void {
@@ -27,7 +30,15 @@ function notify(): void {
     }
 }
 
+function isPaused(id: string): boolean {
+    const reasons = pauseReasons.get(id);
+    return reasons !== undefined && reasons.size > 0;
+}
+
 function scheduleDismiss(id: string, durationMs = DEFAULT_DURATION_MS): void {
+    if (isPaused(id)) {
+        return;
+    }
     const existing = timers.get(id);
     if (existing !== undefined) {
         window.clearTimeout(existing);
@@ -38,7 +49,14 @@ function scheduleDismiss(id: string, durationMs = DEFAULT_DURATION_MS): void {
     timers.set(id, timer);
 }
 
-export function pauseToastTimer(id: string): void {
+export function pauseToastTimer(id: string, reason: ToastPauseReason = 'hover'): void {
+    let reasons = pauseReasons.get(id);
+    if (!reasons) {
+        reasons = new Set();
+        pauseReasons.set(id, reasons);
+    }
+    reasons.add(reason);
+
     const existing = timers.get(id);
     if (existing !== undefined) {
         window.clearTimeout(existing);
@@ -46,8 +64,15 @@ export function pauseToastTimer(id: string): void {
     }
 }
 
-export function resumeToastTimer(id: string, durationMs = 2_500): void {
-    if (toasts.some((t) => t.id === id)) {
+export function resumeToastTimer(id: string, reason: ToastPauseReason = 'hover', durationMs = 2_500): void {
+    const reasons = pauseReasons.get(id);
+    if (reasons) {
+        reasons.delete(reason);
+        if (reasons.size === 0) {
+            pauseReasons.delete(id);
+        }
+    }
+    if (!isPaused(id) && toasts.some((t) => t.id === id)) {
         scheduleDismiss(id, durationMs);
     }
 }
@@ -58,6 +83,7 @@ export function dismissToast(id: string): void {
         window.clearTimeout(existing);
         timers.delete(id);
     }
+    pauseReasons.delete(id);
     const next = toasts.filter((t) => t.id !== id);
     if (next.length !== toasts.length) {
         toasts = next;
@@ -70,6 +96,7 @@ export function clearToasts(): void {
         window.clearTimeout(timer);
     }
     timers.clear();
+    pauseReasons.clear();
     if (toasts.length > 0) {
         toasts = [];
         notify();
@@ -82,6 +109,7 @@ export interface PushToastOptions {
     count?: number;
     action?: string;
     folderName?: string;
+    coalesceMode?: 'count' | 'replace';
     durationMs?: number;
 }
 
@@ -92,6 +120,7 @@ export interface PushToastOptions {
 export function pushToast(options: PushToastOptions): string {
     const now = Date.now();
     const count = Math.max(1, options.count ?? 1);
+    const mode = options.coalesceMode ?? (options.action ? 'count' : 'replace');
 
     if (options.scopeKey) {
         const existingIndex = toasts.findIndex(
@@ -99,10 +128,12 @@ export function pushToast(options: PushToastOptions): string {
         );
         if (existingIndex !== -1) {
             const current = toasts[existingIndex];
-            const combinedCount = current.count + count;
-            const combinedAction = current.action === options.action ? current.action : 'changed';
+            const combinedCount = mode === 'count' ? current.count + count : count;
+            const combinedAction =
+                mode === 'count' ? (current.action === options.action ? current.action : 'changed') : options.action;
             const folderName = options.folderName ?? current.folderName;
-            const message = formatCoalescedMessage(combinedCount, combinedAction, folderName);
+            const message =
+                mode === 'count' ? formatCoalescedMessage(combinedCount, combinedAction, folderName) : options.message;
 
             const updated: ToastItem = {
                 ...current,
@@ -113,7 +144,9 @@ export function pushToast(options: PushToastOptions): string {
                 createdAt: now,
             };
             toasts = toasts.map((item, idx) => (idx === existingIndex ? updated : item));
-            scheduleDismiss(updated.id, options.durationMs);
+            if (!isPaused(updated.id)) {
+                scheduleDismiss(updated.id, options.durationMs);
+            }
             notify();
             return updated.id;
         }
@@ -139,6 +172,7 @@ export function pushToast(options: PushToastOptions): string {
                 window.clearTimeout(t);
                 timers.delete(dropped.id);
             }
+            pauseReasons.delete(dropped.id);
         }
     }
     toasts = next;
@@ -195,6 +229,7 @@ export function notifyRemoteFolderEntries(payload: FolderEntriesPayload, activeF
         count: payload.summary?.count ?? 1,
         action: payload.summary?.action ?? 'changed',
         folderName: payload.folder_name,
+        coalesceMode: 'count',
     });
 }
 

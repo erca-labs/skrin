@@ -362,9 +362,25 @@ func TestWebSocketFolderIsolationHandlerEmitsAndReconnectReplay(t *testing.T) {
 	if hello2["payload"].(map[string]any)["resync"] != false {
 		t.Fatalf("expected replay without full resync, got %+v", hello2)
 	}
-	replayed := patWS2.nextOfType(t, realtime.TypeFolderEntries, 2*time.Second)
-	if uint64(replayed["seq"].(float64)) <= seqAfterMkdir {
-		t.Fatalf("replayed seq %v <= %d", replayed["seq"], seqAfterMkdir)
+	// Replay must deliver the Docs/Missed directory created while disconnected.
+	foundMissed := false
+	deadline := time.Now().Add(2 * time.Second)
+	for !foundMissed && time.Now().Before(deadline) {
+		replayed := patWS2.nextOfType(t, realtime.TypeFolderEntries, time.Until(deadline))
+		if uint64(replayed["seq"].(float64)) <= seqAfterMkdir {
+			t.Fatalf("replayed seq %v <= %d", replayed["seq"], seqAfterMkdir)
+		}
+		if upserts, ok := replayed["payload"].(map[string]any)["upserts"].([]any); ok {
+			for _, raw := range upserts {
+				if raw.(map[string]any)["path"] == "Docs/Missed" {
+					foundMissed = true
+					break
+				}
+			}
+		}
+	}
+	if !foundMissed {
+		t.Fatal("expected replay to include Docs/Missed created while disconnected")
 	}
 
 	// Reconnecting with a different server ID (simulated server restart) signals resync: true.
@@ -582,7 +598,7 @@ func TestEngineEventsStreamPushesMacChangesToBrowserWS(t *testing.T) {
 		case "/rest/events":
 			pollCount++
 			w.Header().Set("Content-Type", "application/json")
-			if r.URL.Query().Get("since") == "0" {
+			if r.URL.Query().Get("limit") == "1" {
 				_ = json.NewEncoder(w).Encode([]map[string]any{
 					{"id": 10, "type": "StateChanged", "data": map[string]any{"folder": "skrin-1", "to": "idle"}},
 				})

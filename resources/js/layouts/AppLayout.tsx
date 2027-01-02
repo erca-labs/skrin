@@ -4,7 +4,14 @@ import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { RealtimeToastViewport } from '@/components/RealtimeToast';
 import { Shell, type ShellProps, type SidebarFolder } from '@/components/Shell';
 import { folderOf, sectionOf, useFadeInPages, usePendingVisit, usePreloadedTabs } from '@/lib/navigation';
-import { appRealtime, isOwnOrigin, useRealtimeMessage, useRealtimeResync, useRealtimeRevoked } from '@/lib/realtime';
+import {
+    appRealtime,
+    type FoldersChangedPayload,
+    isOwnOrigin,
+    useRealtimeMessage,
+    useRealtimeResync,
+    useRealtimeRevoked,
+} from '@/lib/realtime';
 import { notifyRemoteFolderEntries, pushToast } from '@/lib/toast';
 
 interface UserSummary {
@@ -21,6 +28,29 @@ function sortSidebarFolders(items: SidebarFolder[]): SidebarFolder[] {
     });
 }
 
+function applySidebarDelta(
+    list: SidebarFolder[] | undefined,
+    delta: FoldersChangedPayload,
+): { next: SidebarFolder[] | undefined; added: boolean } {
+    if (delta.action === 'upsert' && delta.folder) {
+        const current = list ?? [];
+        const existed = current.some((item) => item.id === delta.folder!.id);
+        const nextItem: SidebarFolder = {
+            id: delta.folder.id,
+            name: delta.folder.name,
+            kind: delta.folder.kind,
+        };
+        const updated = existed
+            ? current.map((item) => (item.id === delta.folder!.id ? nextItem : item))
+            : [...current, nextItem];
+        return { next: sortSidebarFolders(updated), added: !existed };
+    }
+    if (delta.action === 'remove') {
+        return { next: list?.filter((item) => item.id !== delta.folder_id), added: false };
+    }
+    return { next: list, added: false };
+}
+
 /** Persistent workspace shell reading the signed-in user from Inertia page props. */
 export function AppLayout({ children, active }: { children: ReactNode; active?: ShellProps['active'] }) {
     const { props, url } = usePage<{
@@ -33,9 +63,18 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
     const signedIn = Boolean(props.user);
     const activeFolder = folderOf(pending?.slow ? pending.path : url);
     const [liveFolders, setLiveFolders] = useState<SidebarFolder[] | undefined>(props.sidebarFolders);
+    const resyncingRef = useRef(false);
+    const pendingDeltasRef = useRef<FoldersChangedPayload[]>([]);
 
     useEffect(() => {
-        setLiveFolders(props.sidebarFolders);
+        let next = props.sidebarFolders;
+        if (pendingDeltasRef.current.length > 0) {
+            for (const delta of pendingDeltasRef.current) {
+                next = applySidebarDelta(next, delta).next;
+            }
+            pendingDeltasRef.current = [];
+        }
+        setLiveFolders(next);
     }, [props.sidebarFolders]);
 
     useEffect(() => {
@@ -51,23 +90,16 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
         router.flushAll();
 
         if (msg.type === 'folders.changed') {
-            const { action, folder, folder_id } = msg.payload;
-            if (action === 'upsert' && folder) {
-                setLiveFolders((prev) => {
-                    const list = prev ?? [];
-                    const existed = list.some((item) => item.id === folder.id);
-                    const nextItem: SidebarFolder = { id: folder.id, name: folder.name, kind: folder.kind };
-                    const next = existed
-                        ? list.map((item) => (item.id === folder.id ? nextItem : item))
-                        : [...list, nextItem];
-                    if (!existed && !isOwnOrigin(msg.origin)) {
-                        pushToast({ message: `Added folder ${folder.name}` });
-                    }
-                    return sortSidebarFolders(next);
-                });
-            } else if (action === 'remove') {
-                setLiveFolders((prev) => prev?.filter((item) => item.id !== folder_id));
+            if (resyncingRef.current) {
+                pendingDeltasRef.current.push(msg.payload);
             }
+            setLiveFolders((prev) => {
+                const { next, added } = applySidebarDelta(prev, msg.payload);
+                if (added && msg.payload.folder && !isOwnOrigin(msg.origin)) {
+                    pushToast({ message: `Added folder ${msg.payload.folder.name}` });
+                }
+                return next;
+            });
             return;
         }
 
@@ -84,13 +116,20 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
                         ? `Two versions of ${first.name}`
                         : `${msg.payload.conflicts.length} files have two versions`,
                 scopeKey: `conflicts:${msg.payload.folder_id}`,
+                coalesceMode: 'replace',
             });
         }
     });
 
     useRealtimeResync(() => {
         router.flushAll();
-        router.reload();
+        resyncingRef.current = true;
+        pendingDeltasRef.current = [];
+        router.reload({
+            onFinish: () => {
+                resyncingRef.current = false;
+            },
+        });
     });
 
     useRealtimeRevoked((payload) => {
@@ -103,6 +142,10 @@ export function AppLayout({ children, active }: { children: ReactNode; active?: 
 
         if (payload.scope === 'folder' && payload.folder_id !== undefined) {
             const removedId = payload.folder_id;
+            const removalDelta: FoldersChangedPayload = { action: 'remove', folder_id: removedId };
+            if (resyncingRef.current) {
+                pendingDeltasRef.current.push(removalDelta);
+            }
             setLiveFolders((prev) => prev?.filter((item) => item.id !== removedId));
             if (activeFolder === removedId) {
                 pushToast({

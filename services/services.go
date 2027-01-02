@@ -10,6 +10,7 @@ import (
 
 	laravel "go.laravel.com"
 	"go.laravel.com/config"
+	"go.laravel.com/session"
 
 	"app/internal/engine"
 	"app/internal/oidc"
@@ -51,6 +52,8 @@ type Services struct {
 
 	sync          *syncReconcileState
 	engineWatcher *engineWatcherState
+	sessionMu     sync.RWMutex
+	sessionStore  session.Store
 }
 
 func New(env *config.Env, _ *laravel.App) Services {
@@ -123,6 +126,28 @@ func New(env *config.Env, _ *laravel.App) Services {
 
 func From(ctx context.Context) *Services {
 	return laravel.ServicesOf[*Services](ctx)
+}
+
+// SetSessionStore records the active session store for read-only session checks on WebSockets.
+func (s *Services) SetSessionStore(store session.Store) {
+	if s == nil || store == nil {
+		return
+	}
+	s.sessionMu.Lock()
+	if s.sessionStore == nil {
+		s.sessionStore = store
+	}
+	s.sessionMu.Unlock()
+}
+
+// SessionStore returns the active session store, or nil if unavailable.
+func (s *Services) SessionStore() session.Store {
+	if s == nil {
+		return nil
+	}
+	s.sessionMu.RLock()
+	defer s.sessionMu.RUnlock()
+	return s.sessionStore
 }
 
 // MarkSyncDirty records that a sync-engine mutation was skipped or failed and must be reconciled once Syncthing is up.

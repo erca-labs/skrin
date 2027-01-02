@@ -51,6 +51,7 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
     const [liveSize, setLiveSize] = useState(size);
     const [liveEntries, setLiveEntries] = useState(entries);
     const [previewItem, setPreviewItem] = useState<Entry | null>(null);
+    const [previewRevision, setPreviewRevision] = useState(0);
     const [notice, setNotice] = useState<string | null>(null);
     const [revokedReason, setRevokedReason] = useState<string | null>(null);
 
@@ -65,6 +66,9 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
             const { size: nextSize, upserts = [], removed = [], renames = [], summary } = msg.payload;
             if (typeof nextSize === 'number') {
                 setLiveSize(nextSize);
+                if (kind === 'file') {
+                    setPreviewRevision((rev) => rev + 1);
+                }
             }
             if (upserts.length > 0 || removed.length > 0) {
                 const removedSet = new Set(removed);
@@ -97,6 +101,7 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
                         const updated = upsertByPath.get(previewItem.path);
                         if (updated) {
                             setPreviewItem(updated);
+                            setPreviewRevision((rev) => rev + 1);
                         }
                     }
                 }
@@ -114,7 +119,18 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
             }
         },
         onResync: () => {
-            router.reload({ only: ['entries', 'size'] });
+            router.reload({
+                only: ['entries', 'size'],
+                onSuccess: (page) => {
+                    const nextProps = page.props as Partial<Props>;
+                    if (typeof nextProps.size === 'number') {
+                        setLiveSize(nextProps.size);
+                    }
+                    if (Array.isArray(nextProps.entries)) {
+                        setLiveEntries(nextProps.entries);
+                    }
+                },
+            });
         },
         onRevoked: (payload) => {
             setPreviewItem(null);
@@ -124,7 +140,14 @@ export default function ShareView({ slug, name, kind, size, previewKind, entries
 
     const fileUrl = (action: 'download' | 'preview', relPath?: string) => {
         const base = `/s/${slug}/${action}`;
-        return relPath ? `${base}?path=${encodeURIComponent(relPath)}` : base;
+        const parts: string[] = [];
+        if (relPath) {
+            parts.push(`path=${encodeURIComponent(relPath)}`);
+        }
+        if (action === 'preview' && previewRevision > 0) {
+            parts.push(`v=${previewRevision}`);
+        }
+        return parts.length > 0 ? `${base}?${parts.join('&')}` : base;
     };
 
     return (

@@ -370,6 +370,19 @@ export class RealtimeClient {
             return;
         }
         this.clearTimers();
+        if (this.ws) {
+            const previous = this.ws;
+            this.ws = null;
+            previous.onopen = null;
+            previous.onmessage = null;
+            previous.onerror = null;
+            previous.onclose = null;
+            try {
+                previous.close(1000, 'replacing socket');
+            } catch {
+                // Ignore close errors on stale sockets.
+            }
+        }
 
         let socket: WebSocket;
         try {
@@ -425,10 +438,6 @@ export class RealtimeClient {
     }
 
     private handleParsedMessage(msg: RealtimeMessage): void {
-        if (typeof msg.seq === 'number' && msg.seq > this.lastSeq) {
-            this.lastSeq = msg.seq;
-        }
-
         if (msg.type === 'pong') {
             return;
         }
@@ -439,10 +448,19 @@ export class RealtimeClient {
                 this.lastServerId = msg.server_id;
             }
             const restarted = prevServer !== null && msg.server_id !== undefined && prevServer !== msg.server_id;
+            if (restarted) {
+                this.lastSeq = typeof msg.seq === 'number' ? msg.seq : 0;
+            } else if (typeof msg.seq === 'number' && msg.seq > this.lastSeq) {
+                this.lastSeq = msg.seq;
+            }
             if (msg.payload?.resync || restarted) {
                 this.emitResync(restarted ? 'server_restarted' : 'gap');
             }
             return;
+        }
+
+        if (typeof msg.seq === 'number' && msg.seq > this.lastSeq) {
+            this.lastSeq = msg.seq;
         }
 
         if (msg.type === 'resync') {
@@ -552,6 +570,9 @@ export class RealtimeClient {
         if (document.visibilityState !== 'visible' || !this.running || this.permanentlyRevoked) {
             return;
         }
+        if (this.ws && this.ws.readyState === 0) {
+            return;
+        }
         if (!this.ws || this.ws.readyState !== 1) {
             this.attempt = 0;
             this.clearTimers();
@@ -577,7 +598,7 @@ export class RealtimeClient {
         if (!this.running || this.permanentlyRevoked) {
             return;
         }
-        if (!this.ws || this.ws.readyState !== 1) {
+        if (!this.ws || (this.ws.readyState !== 0 && this.ws.readyState !== 1)) {
             this.attempt = 0;
             this.clearTimers();
             this.connect();

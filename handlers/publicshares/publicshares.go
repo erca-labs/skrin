@@ -234,9 +234,9 @@ func serveShared(r *web.Request, inline bool) *web.Response {
 	}
 
 	if !inline {
-		_ = model.Update(r, &share, db.Values{"download_count": share.DownloadCount + 1})
-		share.DownloadCount++
-		services.From(r).PublishShareCreated(r, folder, share, "")
+		if err := model.Update(r, &share, db.Values{"download_count": share.DownloadCount + 1}); err == nil {
+			services.From(r).PublishShareCreated(r, folder, share, "")
+		}
 	}
 	if isZip {
 		return zipdownload.Response(r, target, name)

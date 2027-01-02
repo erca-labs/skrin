@@ -64,7 +64,7 @@ import { downloadSelection } from '@/lib/downloadSelection';
 import { formatBytes, formatUpdated } from '@/lib/format';
 import { useMediaQuery } from '@/lib/mediaQuery';
 import { useCloseOnBack } from '@/lib/navigation';
-import { useRealtimeMessage, useRealtimeRevoked } from '@/lib/realtime';
+import { type FolderEntriesPayload, type RenameDelta, useRealtimeMessage, useRealtimeRevoked } from '@/lib/realtime';
 import { clickRowMain } from '@/lib/rowClick';
 import { useSelection } from '@/lib/selection';
 import { savedSorting, saveSorting, sortItems, type Sorting } from '@/lib/sorting';
@@ -149,6 +149,64 @@ function isBulkResult(value: unknown): value is BulkResult {
 /** Matches how the server reads a destination path. */
 function parentDir(path: string): string {
     return path.split('/').slice(0, -1).join('/');
+}
+
+function remapPathByRenames(targetPath: string, renames: RenameDelta[]): string | null {
+    for (const rn of renames) {
+        if (targetPath === rn.from) {
+            return rn.to;
+        }
+        if (targetPath.startsWith(`${rn.from}/`)) {
+            return `${rn.to}${targetPath.slice(rn.from.length)}`;
+        }
+    }
+    return null;
+}
+
+function isPathOrAncestorRemoved(targetPath: string, removed: string[]): boolean {
+    return removed.some((p) => targetPath === p || targetPath.startsWith(`${p}/`));
+}
+
+function applyEntriesDelta(current: Entry[], currentPath: string, payload: FolderEntriesPayload): Entry[] {
+    const upserts = (payload.upserts ?? []).filter((entry) => parentDir(entry.path) === currentPath);
+    const removed = (payload.removed ?? []).filter((p) => parentDir(p) === currentPath);
+    if (upserts.length === 0 && removed.length === 0) {
+        return current;
+    }
+    const removedSet = new Set(removed);
+    const kept = current.filter((item) => !removedSet.has(item.path));
+    const byPath = new Map(kept.map((item) => [item.path, item]));
+    for (const entry of upserts) {
+        byPath.set(entry.path, entry);
+    }
+    return Array.from(byPath.values());
+}
+
+function applySizesDelta(
+    current: { total: number; dirs: Record<string, number> } | undefined,
+    currentPath: string,
+    payload: FolderEntriesPayload,
+): { total: number; dirs: Record<string, number> } | undefined {
+    const dirSizes = payload.dir_sizes;
+    if (!dirSizes) {
+        return current;
+    }
+    const nextTotal = currentPath in dirSizes ? dirSizes[currentPath] : current?.total;
+    if (nextTotal === undefined) {
+        return current;
+    }
+    const nextDirs = { ...current?.dirs };
+    for (const p of payload.removed ?? []) {
+        if (parentDir(p) === currentPath) {
+            delete nextDirs[p];
+        }
+    }
+    for (const [dirPath, bytes] of Object.entries(dirSizes)) {
+        if (dirPath !== '' && parentDir(dirPath) === currentPath) {
+            nextDirs[dirPath] = bytes;
+        }
+    }
+    return { total: nextTotal, dirs: nextDirs };
 }
 
 /** True when a keyboard shortcut should leave the key to a text field or an open dialog. */
@@ -268,6 +326,9 @@ export default function Folder({
     const [liveEntries, setLiveEntries] = useState(entries);
     const [liveSizes, setLiveSizes] = useState(sizes);
     const [previewNotice, setPreviewNotice] = useState<string | null>(null);
+    const [previewRevision, setPreviewRevision] = useState(0);
+    const reloadingRef = useRef(false);
+    const pendingDeltasRef = useRef<FolderEntriesPayload[]>([]);
     const canEdit = liveRole === 'editor';
     const [view, setView] = useState<ViewMode>(savedView);
     const [sorting, setSorting] = useState<Sorting>(savedSorting);
@@ -315,8 +376,40 @@ export default function Folder({
     const dragDepthRef = useRef(0);
 
     useEffect(() => setLiveRole(role), [role]);
-    useEffect(() => setLiveEntries(entries), [entries]);
-    useEffect(() => setLiveSizes(sizes), [sizes]);
+    useEffect(() => {
+        let nextEntries = entries;
+        let nextSizes = sizes;
+        if (pendingDeltasRef.current.length > 0) {
+            for (const delta of pendingDeltasRef.current) {
+                if (delta.folder_id === folder.id) {
+                    nextEntries = applyEntriesDelta(nextEntries, currentPath, delta);
+                    nextSizes = applySizesDelta(nextSizes, currentPath, delta);
+                }
+            }
+            pendingDeltasRef.current = [];
+        }
+        setLiveEntries(nextEntries);
+        setLiveSizes(nextSizes);
+    }, [entries, sizes, folder.id, currentPath]);
+
+    useEffect(() => {
+        if (typeof router.on !== 'function') {
+            return;
+        }
+        const stopBefore = router.on('before', ({ detail: { visit } }) => {
+            if (visit.method === 'get' && visit.url.pathname === `/folders/${folder.id}`) {
+                reloadingRef.current = true;
+                pendingDeltasRef.current = [];
+            }
+        });
+        const stopFinish = router.on('finish', () => {
+            reloadingRef.current = false;
+        });
+        return () => {
+            stopBefore();
+            stopFinish();
+        };
+    }, [folder.id]);
 
     useRealtimeMessage((msg) => {
         if (msg.type === 'folders.changed') {
@@ -330,19 +423,19 @@ export default function Folder({
             return;
         }
 
-        const { upserts = [], removed = [], renames = [], dir_sizes: dirSizes } = msg.payload;
-        const removedSet = new Set(removed);
-        const renameFromMap = new Map(renames.map((rn) => [rn.from, rn.to]));
+        if (reloadingRef.current) {
+            pendingDeltasRef.current.push(msg.payload);
+        }
+
+        const { upserts = [], removed = [], renames = [] } = msg.payload;
         const upsertByPath = new Map(upserts.map((entry) => [entry.path, entry]));
 
         // Follow renames or handle deletion of the currently open directory.
         if (currentPath) {
-            for (const rn of renames) {
-                if (currentPath === rn.from || currentPath.startsWith(`${rn.from}/`)) {
-                    const nextPath = currentPath === rn.from ? rn.to : `${rn.to}${currentPath.slice(rn.from.length)}`;
-                    router.visit(folderHref(folder.id, nextPath), { replace: true });
-                    return;
-                }
+            const nextDir = remapPathByRenames(currentPath, renames);
+            if (nextDir) {
+                router.visit(folderHref(folder.id, nextDir), { replace: true });
+                return;
             }
             for (const p of removed) {
                 if (currentPath === p || currentPath.startsWith(`${p}/`)) {
@@ -353,44 +446,14 @@ export default function Folder({
             }
         }
 
-        // Patch current directory entries in place without reloading.
-        const relevantUpserts = upserts.filter((entry) => parentDir(entry.path) === currentPath);
-        const relevantRemoved = removed.filter((p) => parentDir(p) === currentPath);
-        if (relevantUpserts.length > 0 || relevantRemoved.length > 0) {
-            const removedInDir = new Set(relevantRemoved);
-            setLiveEntries((prev) => {
-                const kept = prev.filter((item) => !removedInDir.has(item.path));
-                const byPath = new Map(kept.map((item) => [item.path, item]));
-                for (const entry of relevantUpserts) {
-                    byPath.set(entry.path, entry);
-                }
-                return Array.from(byPath.values());
-            });
-        }
+        // Patch current directory entries and sizes in place without reloading.
+        setLiveEntries((prev) => applyEntriesDelta(prev, currentPath, msg.payload));
+        setLiveSizes((prev) => applySizesDelta(prev, currentPath, msg.payload));
 
-        // Patch folder and subdirectory sizes in place when present.
-        if (dirSizes) {
-            setLiveSizes((prev) => {
-                const nextTotal = currentPath in dirSizes ? dirSizes[currentPath] : prev?.total;
-                if (nextTotal === undefined) {
-                    return prev;
-                }
-                const nextDirs = { ...prev?.dirs };
-                for (const p of relevantRemoved) {
-                    delete nextDirs[p];
-                }
-                for (const [dirPath, bytes] of Object.entries(dirSizes)) {
-                    if (dirPath !== '' && parentDir(dirPath) === currentPath) {
-                        nextDirs[dirPath] = bytes;
-                    }
-                }
-                return { total: nextTotal, dirs: nextDirs };
-            });
-        }
-
-        // Keep open preview and file panel accurate when the file is renamed, modified, or deleted.
+        // Keep open preview and file panel accurate when the file or an ancestor directory
+        // is renamed, modified, or deleted (including recursive search results).
         if (previewItem) {
-            const renamedTo = renameFromMap.get(previewItem.path);
+            const renamedTo = remapPathByRenames(previewItem.path, renames);
             if (renamedTo) {
                 const target = upsertByPath.get(renamedTo);
                 if (target) {
@@ -399,7 +462,7 @@ export default function Folder({
                     const nextName = renamedTo.split('/').pop() ?? previewItem.name;
                     setPreviewItem({ ...previewItem, path: renamedTo, name: nextName });
                 }
-            } else if (removedSet.has(previewItem.path)) {
+            } else if (isPathOrAncestorRemoved(previewItem.path, removed)) {
                 setPreviewItem(null);
                 setPreviewNotice(`${previewItem.name} was removed.`);
                 pushToast({ message: `${previewItem.name} was removed.` });
@@ -407,6 +470,7 @@ export default function Folder({
                 const updated = upsertByPath.get(previewItem.path);
                 if (updated) {
                     setPreviewItem(updated);
+                    setPreviewRevision((rev) => rev + 1);
                 }
             }
         }
@@ -415,11 +479,11 @@ export default function Folder({
             if (!current) {
                 return null;
             }
-            const renamedTo = renameFromMap.get(current.path);
+            const renamedTo = remapPathByRenames(current.path, renames);
             if (renamedTo) {
                 return { ...current, path: renamedTo };
             }
-            if (removedSet.has(current.path)) {
+            if (isPathOrAncestorRemoved(current.path, removed)) {
                 return null;
             }
             return current;
@@ -1557,7 +1621,10 @@ export default function Folder({
 
                 <FilePreviewDialog
                     file={previewItem}
-                    href={(action, path) => fileHref(folder.id, action, path)}
+                    href={(action, path) => {
+                        const base = fileHref(folder.id, action, path);
+                        return action === 'preview' && previewRevision > 0 ? `${base}&v=${previewRevision}` : base;
+                    }}
                     onClose={closePreview}
                     closeOnBack={false}
                 />

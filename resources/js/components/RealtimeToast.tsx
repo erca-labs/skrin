@@ -70,10 +70,10 @@ export function RealtimeToastViewport() {
                     key={item.id}
                     message={item.message}
                     onDismiss={() => dismissToast(item.id)}
-                    onPointerEnter={() => pauseToastTimer(item.id)}
-                    onPointerLeave={() => resumeToastTimer(item.id)}
-                    onFocus={() => pauseToastTimer(item.id)}
-                    onBlur={() => resumeToastTimer(item.id)}
+                    onPointerEnter={() => pauseToastTimer(item.id, 'hover')}
+                    onPointerLeave={() => resumeToastTimer(item.id, 'hover')}
+                    onFocus={() => pauseToastTimer(item.id, 'focus')}
+                    onBlur={() => resumeToastTimer(item.id, 'focus')}
                 />
             ))}
         </div>
