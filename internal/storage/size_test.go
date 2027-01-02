@@ -54,6 +54,7 @@ func TestStatsSkipHiddenFilesAndStayCachedUntilInvalidated(t *testing.T) {
 	mustWrite(".stignore", 20)
 	mustWrite(".DS_Store", 40)
 	mustWrite("note.sync-conflict-20261226-120000-ABC.txt", 77)
+	mustWrite(".syncthing.note.sync-conflict-20261226-120000-ABC.txt.tmp", 33)
 	mustWrite(".skrin-thumbs/x.jpg", 88)
 
 	// Symlink must be ignored.

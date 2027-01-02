@@ -367,7 +367,7 @@ func readDir(full string) (subdirs []string, stats dirStats, err error) {
 			}
 			continue
 		}
-		if !entry.Type().IsRegular() {
+		if !entry.Type().IsRegular() || isHalfCopied(name) {
 			continue
 		}
 		if strings.Contains(name, conflictMarker) {

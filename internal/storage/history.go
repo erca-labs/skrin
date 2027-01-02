@@ -248,7 +248,7 @@ func ListConflicts(folderRoot string) ([]ConflictEntry, error) {
 
 			return nil
 		}
-		if d.Type()&os.ModeSymlink != 0 || !strings.Contains(d.Name(), conflictMarker) {
+		if d.Type()&os.ModeSymlink != 0 || isHalfCopied(d.Name()) || !strings.Contains(d.Name(), conflictMarker) {
 			return nil
 		}
 

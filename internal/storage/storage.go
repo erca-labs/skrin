@@ -255,12 +255,14 @@ func IsHidden(name string) bool {
 	if strings.HasPrefix(base, "._") {
 		return true
 	}
-	// Syncthing writes a file under this name until all of it has arrived.
-	if strings.HasPrefix(base, ".syncthing.") && strings.HasSuffix(base, ".tmp") {
-		return true
-	}
 
-	return strings.Contains(base, conflictMarker)
+	return isHalfCopied(base) || strings.Contains(base, conflictMarker)
+}
+
+// isHalfCopied reports whether Syncthing is still writing a file, which it does
+// under this name until all of it has arrived. It can be a conflict copy too.
+func isHalfCopied(name string) bool {
+	return strings.HasPrefix(name, ".syncthing.") && strings.HasSuffix(name, ".tmp")
 }
 
 // HasHiddenPart reports whether any segment of a slash-separated relative path
