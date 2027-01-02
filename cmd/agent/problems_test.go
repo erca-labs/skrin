@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -53,6 +54,36 @@ func TestFolderProgressNamesEachFileOnce(t *testing.T) {
 		data, err := json.Marshal(state.snapshot())
 		if err != nil || !strings.Contains(string(data), `"problems":[{"path":"Taxes/2026.pdf","message":`) {
 			t.Errorf("paused %v: status = %s, err = %v", paused, data, err)
+		}
+	}
+}
+
+func TestFileProblemsCountsFilesPastTheNamedOnes(t *testing.T) {
+	var body struct {
+		Errors []map[string]string `json:"errors"`
+	}
+	for i := range maxFolderProblems + 5 {
+		file := map[string]string{"path": fmt.Sprintf("%03d.pdf", i), "error": "permission denied"}
+		body.Errors = append(body.Errors, file, file)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(body)
+	}))
+	defer srv.Close()
+
+	problems, count, err := newLocalSyncthing(t.TempDir(), srv.URL, "k").fileProblems(t.Context(), "skrin-1", 210)
+	if err != nil || len(problems) != maxFolderProblems || count != maxFolderProblems+5 {
+		t.Fatalf("%d named of %d, err = %v", len(problems), count, err)
+	}
+}
+
+func TestExplainFileErrorGoesByTheReason(t *testing.T) {
+	for raw, want := range map[string]string{
+		"hashing: open /Users/pat/utf8/no space left on device.txt: permission denied":                       "Sharing & Permissions",
+		`syncing: insufficient space in folder "Downloads" (f1) (/Users/pat/Downloads): current 0.5 % < 1 %`: "almost out of storage",
+	} {
+		if got := explainFileError(raw); !strings.Contains(got, want) {
+			t.Errorf("%s: explanation = %q", raw, got)
 		}
 	}
 }

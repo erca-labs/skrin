@@ -4,7 +4,6 @@ import (
 	"context"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 )
 
@@ -27,22 +26,24 @@ func (s *localSyncthing) fileProblems(ctx context.Context, folderID string, coun
 			Error string `json:"error"`
 		} `json:"errors"`
 	}
-	query := url.Values{"folder": {folderID}, "perpage": {strconv.Itoa(maxFolderProblems)}}
-	if err := s.getJSON(ctx, "/rest/folder/errors?"+query.Encode(), &body); err != nil {
+	// All of them, since the count is only right once those listed twice are out.
+	if err := s.getJSON(ctx, "/rest/folder/errors?folder="+url.QueryEscape(folderID), &body); err != nil {
 		return nil, count, err
 	}
-	problems := make([]folderProblem, 0, len(body.Errors))
+	problems := make([]folderProblem, 0, min(len(body.Errors), maxFolderProblems))
 	seen := make(map[string]bool, len(body.Errors))
 	for _, e := range body.Errors {
 		// A file that can be neither read nor replaced is listed twice.
 		if seen[e.Path] {
-			count--
 			continue
 		}
 		seen[e.Path] = true
+		if len(problems) == maxFolderProblems {
+			continue
+		}
 		problems = append(problems, folderProblem{Path: e.Path, Message: explainFileError(e.Error), Detail: e.Error})
 	}
-	return problems, max(count, int64(len(problems))), nil
+	return problems, int64(len(seen)), nil
 }
 
 // RetryFolder makes Syncthing go through a folder again now. A scan alone
@@ -104,17 +105,24 @@ var folderExplanations = []explanation{
 	{"operation not permitted", "macOS doesn’t let Skrin use this folder. Allow Skrin in System Settings > Privacy & Security > Files and Folders."},
 }
 
+// explainFileError looks only at the reason, which comes last. What's before it
+// can have the file's name, and that could say anything. A full disk is the
+// exception: it's said first, and followed by how full.
 func explainFileError(raw string) string {
-	return explain(raw, fileExplanations, "Skrin couldn’t sync it, and tries again by itself.")
+	reason := strings.TrimPrefix(raw, "syncing: ")
+	if !strings.HasPrefix(reason, "insufficient space") {
+		reason = reason[strings.LastIndex(reason, ": ")+1:]
+	}
+	return explain(raw, reason, fileExplanations, "Skrin couldn’t sync it, and tries again by itself.")
 }
 
 func explainFolderError(raw string) string {
-	return explain(raw, folderExplanations, "Sync stopped in this folder.")
+	return explain(raw, raw, folderExplanations, "Sync stopped in this folder.")
 }
 
 // explain falls back to Syncthing's own words, which say more than nothing.
-func explain(raw string, known []explanation, otherwise string) string {
-	lower := strings.ToLower(raw)
+func explain(raw, reason string, known []explanation, otherwise string) string {
+	lower := strings.ToLower(reason)
 	for _, k := range known {
 		if strings.Contains(lower, k.says) {
 			return k.message

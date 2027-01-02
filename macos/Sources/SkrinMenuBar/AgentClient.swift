@@ -648,17 +648,14 @@ final class AgentController: ObservableObject {
         NSWorkspace.shared.open(URL(fileURLWithPath: path))
     }
 
-    /// Shows a file in Finder, or the closest folder there is if it isn't on this Mac.
+    /// Selects a file in Finder, or the closest folder there is if it isn't on this Mac. It never opens
+    /// either: what looks like a folder here can be an app.
     func showInFinder(_ path: String, in folder: AgentFolder) {
         var url = URL(fileURLWithPath: folder.path).appendingPathComponent(path)
-        if FileManager.default.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
-            return
-        }
         while !FileManager.default.fileExists(atPath: url.path), url.path != "/" {
             url.deleteLastPathComponent()
         }
-        NSWorkspace.shared.open(url)
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func openFolderInBrowser(_ folder: AgentFolder) {
