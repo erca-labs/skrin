@@ -4,6 +4,8 @@ What's new in Skrin for Mac. The server has [its own versions and changelog](../
 
 ## Unreleased
 
+## 0.3.10 (2027-01-02)
+
 - When files need attention, click the folder to see which ones, why, and what to do. **Try Again** checks them right away.
 - The number of files that need attention is right. It used to be doubled.
 
