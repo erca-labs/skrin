@@ -4,6 +4,8 @@ What's new in the Skrin server, the container image `ghcr.io/erca-labs/skrin`. T
 
 ## Unreleased
 
+- **Admin → Server** is easier to read: everything is in one narrow column, disks show how full they are, and unfinished uploads and the last sync problem show only when there are any.
+
 ## 0.3.9 (2027-01-01)
 
 - **Admin → Server** shows which version is running and whether there is a newer one, and the sidebar hints at it. Skrin asks GitHub once a day, and sends nothing about your server. Turn it off with `SKRIN_UPDATE_CHECKS=false`.

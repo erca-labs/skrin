@@ -2,7 +2,7 @@ import { AdminHeader } from '@/components/AdminHeader';
 import { type MessageSettings, MessagesSection } from '@/components/MessagesSection';
 import { ServerHealth, type ServerStatus } from '@/components/ServerHealth';
 import { type OIDCSettings, SingleSignOnSection } from '@/components/SingleSignOnSection';
-import { UpdateNotice, type UpdateStatus, VersionLine } from '@/components/VersionStatus';
+import { UpdateNotice, type UpdateStatus, VersionRow } from '@/components/VersionStatus';
 import { appLayout } from '@/layouts/AppLayout';
 
 interface Props {
@@ -18,17 +18,20 @@ export default function Server({ status, messages, oidc, version, update }: Prop
         <>
             <AdminHeader active="server" />
 
-            <ServerHealth status={status}>
-                <UpdateNotice version={version} update={update} />
-            </ServerHealth>
+            {/* Narrow enough that what's at the right edge still belongs to the words at the left. */}
+            <div className="grid w-full max-w-2xl grid-cols-1 gap-7">
+                <ServerHealth status={status} version={<VersionRow version={version} update={update} />}>
+                    <UpdateNotice version={version} update={update} />
+                </ServerHealth>
 
-            <section className="mt-3 grid">
-                <h2 className="mb-1">Settings</h2>
-                <MessagesSection settings={messages} lastDelivery={status.messages.last_delivery} />
-                <SingleSignOnSection oidc={oidc} />
-            </section>
-
-            <VersionLine version={version} update={update} />
+                <section className="grid gap-1">
+                    <h2>Settings</h2>
+                    <div className="grid">
+                        <MessagesSection settings={messages} lastDelivery={status.messages.last_delivery} />
+                        <SingleSignOnSection oidc={oidc} />
+                    </div>
+                </section>
+            </div>
         </>
     );
 }

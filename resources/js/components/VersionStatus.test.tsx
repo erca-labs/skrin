@@ -1,7 +1,7 @@
 import { render, screen } from '@testing-library/react';
 import { expect, test } from 'vitest';
 
-import { UpdateNotice, type UpdateStatus, VersionLine } from './VersionStatus';
+import { UpdateNotice, type UpdateStatus, VersionRow } from './VersionStatus';
 
 // Without a time zone, so that the date is the same wherever the test runs.
 const upToDate: UpdateStatus = { state: 'current', latest: '', url: '', checked_at: '2027-01-02T12:00:00' };
@@ -20,22 +20,22 @@ test('there is no notice without a newer version', () => {
 });
 
 test('claims to be up to date only after a recent check', () => {
-    const { container, rerender } = render(<VersionLine version="0.3.8" update={upToDate} />);
-    expect(container).toHaveTextContent('Version 0.3.8Up to date');
+    const { container, rerender } = render(<VersionRow version="0.3.8" update={upToDate} />);
+    expect(container).toHaveTextContent('VersionUp to date0.3.8');
 
-    rerender(<VersionLine version="0.3.8" update={{ ...upToDate, state: 'unknown' }} />);
+    rerender(<VersionRow version="0.3.8" update={{ ...upToDate, state: 'unknown' }} />);
     expect(screen.getByText(/^Last checked for updates 2 Jan, /)).toBeInTheDocument();
 
-    rerender(<VersionLine version="0.3.8" update={{ ...upToDate, state: 'unknown', checked_at: null }} />);
+    rerender(<VersionRow version="0.3.8" update={{ ...upToDate, state: 'unknown', checked_at: null }} />);
     expect(screen.getByText("Hasn't checked for updates yet")).toBeInTheDocument();
 
-    rerender(<VersionLine version="0.3.8" update={{ ...upToDate, state: 'off', checked_at: null }} />);
+    rerender(<VersionRow version="0.3.8" update={{ ...upToDate, state: 'off', checked_at: null }} />);
     expect(screen.getByText('Update checks are off')).toBeInTheDocument();
 });
 
 test('a build that is not a release shows only its version', () => {
     const { container } = render(
-        <VersionLine version="development" update={{ ...upToDate, state: 'unreleased', checked_at: null }} />,
+        <VersionRow version="development" update={{ ...upToDate, state: 'unreleased', checked_at: null }} />,
     );
-    expect(container).toHaveTextContent(/^Version development$/);
+    expect(container).toHaveTextContent(/^Versiondevelopment$/);
 });
