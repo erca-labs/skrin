@@ -68,7 +68,7 @@ func TestFolderProgressSaysWhyAFolderStopped(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.SyncErrors != 0 || len(p.Problems) != 1 || p.Problems[0].Path != "" ||
-		!strings.Contains(p.Problems[0].Message, "can't find this folder") {
+		!strings.Contains(p.Problems[0].Message, "can’t find this folder") {
 		t.Fatalf("progress = %+v", p)
 	}
 }

@@ -460,7 +460,7 @@ func (a *agent) retryFolder(ctx context.Context, id int64) error {
 
 	idx := a.folderIndexLocked(id)
 	if idx < 0 || a.cfg.Folders[idx].Path == "" {
-		return errors.New("This folder isn't synced on this Mac.")
+		return errors.New("This folder isn’t synced on this Mac.")
 	}
 	if a.cfg.paused() {
 		return errors.New("Sync is paused. Turn it on, then try again.")

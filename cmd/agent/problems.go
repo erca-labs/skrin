@@ -75,37 +75,37 @@ type explanation struct {
 
 // The first match counts, so what's specific comes before the system's own errors.
 var fileExplanations = []explanation{
-	{"contains ignored files", "This folder was deleted on another device, but still has files here that Skrin doesn't sync. Look through it in Finder, and move it to the Trash if you don't need it."},
-	{"is not empty; the contents are probably ignored", "This folder was deleted on another device, but still has files here that Skrin doesn't sync. Look through it in Finder, and move it to the Trash if you don't need it."},
+	{"contains ignored files", "This folder was deleted on another device, but still has files here that Skrin doesn’t sync. Look through it in Finder, and move it to the Trash if you don’t need it."},
+	{"is not empty; the contents are probably ignored", "This folder was deleted on another device, but still has files here that Skrin doesn’t sync. Look through it in Finder, and move it to the Trash if you don’t need it."},
 	{"contains changed files, scheduling scan", "This folder was deleted on another device, but has changes here. Skrin looks through it and tries again by itself."},
-	{"no connected device has the required version", "The server doesn't have the latest version yet. Open Skrin on the device where the file was changed."},
+	{"no connected device has the required version", "The server doesn’t have the latest version yet. Open Skrin on the device where the file was changed."},
 	{"peers who had this file went away", "The file changed or the connection broke while it was copied from the server. Skrin tries again by itself."},
-	{"file modified but not rescanned", "The file changed while Skrin was syncing it. If it's open in an app or still downloading, let that finish. Skrin tries again by itself."},
-	{"file changed during hashing", "The file changed while Skrin was reading it. If it's open in an app or still downloading, let that finish. Skrin tries again by itself."},
-	{"uses different upper or lowercase characters", "There's already an item with the same name here, apart from capital letters. Rename one of them."},
-	{"utf8 encoding conflict", "There's another item with a name that looks the same. Rename one of them."},
-	{"utf8", "The name has characters that Skrin can't sync. Rename it in Finder."},
+	{"file modified but not rescanned", "The file changed while Skrin was syncing it. If it’s open in an app or still downloading, let that finish. Skrin tries again by itself."},
+	{"file changed during hashing", "The file changed while Skrin was reading it. If it’s open in an app or still downloading, let that finish. Skrin tries again by itself."},
+	{"uses different upper or lowercase characters", "There’s already an item with the same name here, apart from capital letters. Rename one of them."},
+	{"utf8 encoding conflict", "There’s another item with a name that looks the same. Rename one of them."},
+	{"utf8", "The name has characters that Skrin can’t sync. Rename it in Finder."},
 	{"file name too long", "The name is too long for this Mac. Give it a shorter name on the device it comes from."},
 	{"no space left on device", "This Mac is out of storage. Free up some space, then try again."},
 	{"insufficient space", "This Mac is almost out of storage. Free up some space, then try again."},
 	{"resource deadlock avoided", "The file is in iCloud and not downloaded to this Mac. Click the cloud beside it in Finder, then try again."},
-	{"read-only file system", "The disk it's on can only be read, so Skrin can't save changes there."},
-	{"operation not permitted", "macOS doesn't let Skrin use it. If it's locked, unlock it under File > Get Info in Finder. Otherwise, allow Skrin in System Settings > Privacy & Security > Files and Folders."},
-	{"permission denied", "You don't have permission to read or change it. In Finder, choose File > Get Info and give yourself Read & Write under Sharing & Permissions."},
-	{"input/output error", "This Mac couldn't read it from the disk. Check that the file opens, and check the disk in Disk Utility."},
+	{"read-only file system", "The disk it’s on can only be read, so Skrin can’t save changes there."},
+	{"operation not permitted", "macOS doesn’t let Skrin use it. If it’s locked, unlock it under File > Get Info in Finder. Otherwise, allow Skrin in System Settings > Privacy & Security > Files and Folders."},
+	{"permission denied", "You don’t have permission to read or change it. In Finder, choose File > Get Info and give yourself Read & Write under Sharing & Permissions."},
+	{"input/output error", "This Mac couldn’t read it from the disk. Check that the file opens, and check the disk in Disk Utility."},
 }
 
 var folderExplanations = []explanation{
-	{"folder path missing", "Skrin can't find this folder. If it's on an external disk, connect it. If you moved it, choose Change Location in the folder's menu."},
-	{"folder path not a directory", "There's a file where this folder should be. Move the file away, then try again."},
+	{"folder path missing", "Skrin can’t find this folder. If it’s on an external disk, connect it. If you moved it, choose Change Location in the folder’s menu."},
+	{"folder path not a directory", "There’s a file where this folder should be. Move the file away, then try again."},
 	{"folder marker missing", "A hidden file that Skrin keeps in this folder is gone, so sync stopped to protect your files. Check that your files are still here, then turn the folder off and on again."},
 	{"insufficient space", "This Mac is almost out of storage. Free up some space, then try again."},
-	{"permission denied", "You don't have permission to read this folder. In Finder, choose File > Get Info and give yourself Read & Write under Sharing & Permissions."},
-	{"operation not permitted", "macOS doesn't let Skrin use this folder. Allow Skrin in System Settings > Privacy & Security > Files and Folders."},
+	{"permission denied", "You don’t have permission to read this folder. In Finder, choose File > Get Info and give yourself Read & Write under Sharing & Permissions."},
+	{"operation not permitted", "macOS doesn’t let Skrin use this folder. Allow Skrin in System Settings > Privacy & Security > Files and Folders."},
 }
 
 func explainFileError(raw string) string {
-	return explain(raw, fileExplanations, "Skrin couldn't sync it, and tries again by itself.")
+	return explain(raw, fileExplanations, "Skrin couldn’t sync it, and tries again by itself.")
 }
 
 func explainFolderError(raw string) string {
