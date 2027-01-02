@@ -63,17 +63,30 @@ func (a *agent) credentials() (string, string) {
 // check brings the configuration and Syncthing in line with the server, and
 // keeps the folder choices made while it waited for the reply.
 func (a *agent) check(ctx context.Context) error {
+	err, _ := a.runCheck(ctx)
+	return err
+}
+
+// runCheck runs a check against the server and reports both any server error
+// and whether every local Syncthing update applied cleanly (false means the
+// caller should retry on the shorter interval while keeping applied changes).
+func (a *agent) runCheck(ctx context.Context) (error, bool) {
+	allApplied := true
 	if err := a.checkPaused(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "skrin-agent: check pause: %v\n", err)
+		allApplied = false
 	}
-	next, scan, err := a.update(ctx)
+	next, scan, applyOK, err := a.update(ctx)
 	if err != nil {
 		a.state.mu.Lock()
 		a.state.connected = false
 		a.state.lastError = err.Error()
 		a.state.mu.Unlock()
 		a.state.notify()
-		return err
+		return err, false
+	}
+	if !applyOK {
+		allApplied = false
 	}
 
 	for _, folderID := range scan {
@@ -82,12 +95,13 @@ func (a *agent) check(ctx context.Context) error {
 		}
 	}
 	sendHeartbeat(ctx, next)
-	return nil
+	return nil, allApplied
 }
 
 // update fetches the server's status and applies it. It returns the new
-// configuration and the folders that Syncthing should look for changes in.
-func (a *agent) update(ctx context.Context) (agentConfig, []string, error) {
+// configuration, the folders that Syncthing should look for changes in, and
+// whether all Syncthing updates applied without error.
+func (a *agent) update(ctx context.Context) (agentConfig, []string, bool, error) {
 	for {
 		a.mu.Lock()
 		server, token, listChanges := a.cfg.Server, a.cfg.DeviceToken, a.listChanges
@@ -95,7 +109,7 @@ func (a *agent) update(ctx context.Context) (agentConfig, []string, error) {
 
 		status, err := fetchServerStatus(ctx, server, token)
 		if err != nil {
-			return agentConfig{}, nil, err
+			return agentConfig{}, nil, false, err
 		}
 
 		a.mu.Lock()
@@ -105,10 +119,10 @@ func (a *agent) update(ctx context.Context) (agentConfig, []string, error) {
 		}
 		defer a.mu.Unlock()
 
-		scan := a.applyLocked(ctx, status)
+		scan, applyOK := a.applyLocked(ctx, status)
 		_ = saveConfig(a.cfg)
 		a.showCheckedLocked()
-		return a.cfg, scan, nil
+		return a.cfg, scan, applyOK, nil
 	}
 }
 
@@ -163,8 +177,9 @@ func sendHeartbeat(ctx context.Context, cfg agentConfig) {
 }
 
 // applyLocked merges the server's status into the current configuration and
-// sets up Syncthing to match. It returns the folders it set up.
-func (a *agent) applyLocked(ctx context.Context, status serverStatus) []string {
+// sets up Syncthing to match. It returns the folders it set up and whether
+// every Syncthing update succeeded.
+func (a *agent) applyLocked(ctx context.Context, status serverStatus) ([]string, bool) {
 	st := a.st
 	prevFolders := a.cfg.Folders
 	if status.ServerDeviceID != "" {
@@ -176,11 +191,16 @@ func (a *agent) applyLocked(ctx context.Context, status serverStatus) []string {
 	}
 	a.cfg.Folders = mergeFolderPaths(prevFolders, status.Folders)
 
-	if st == nil || !st.Ping(ctx) {
-		return nil
+	if st == nil {
+		return nil, true
 	}
+	if !st.Ping(ctx) {
+		return nil, false
+	}
+	allOK := true
 	if err := st.EnsureOptions(ctx, a.cfg.SyncOptions); err != nil && !isAgentNotFound(err) {
 		fmt.Fprintf(os.Stderr, "skrin-agent: ensure syncthing options: %v\n", err)
+		allOK = false
 	}
 	if id, err := st.DeviceID(ctx); err == nil && id != "" {
 		a.cfg.EngineDeviceID = id
@@ -206,14 +226,16 @@ func (a *agent) applyLocked(ctx context.Context, status serverStatus) []string {
 	for _, fid := range remove {
 		if err := st.RemoveFolder(ctx, fid); err != nil {
 			fmt.Fprintf(os.Stderr, "skrin-agent: remove folder %s: %v\n", fid, err)
+			allOK = false
 		}
 	}
 
 	if a.cfg.ServerDeviceID == "" {
-		return nil
+		return nil, allOK
 	}
 	if err := st.EnsureDevice(ctx, a.cfg.ServerDeviceID, "Skrin Server", a.cfg.ServerAddresses); err != nil {
 		fmt.Fprintf(os.Stderr, "skrin-agent: ensure server device: %v\n", err)
+		allOK = false
 	}
 	var ready []string
 	for _, f := range a.cfg.Folders {
@@ -222,11 +244,12 @@ func (a *agent) applyLocked(ctx context.Context, status serverStatus) []string {
 		}
 		if err := st.EnsureFolder(ctx, f.FolderID, f.Name, f.Path, a.cfg.ServerDeviceID, f.Role, a.cfg.paused()); err != nil {
 			fmt.Fprintf(os.Stderr, "skrin-agent: ensure folder %s: %v\n", f.FolderID, err)
+			allOK = false
 			continue
 		}
 		ready = append(ready, f.FolderID)
 	}
-	return ready
+	return ready, allOK
 }
 
 func mappedFolderIDs(folders []folderMapping) map[string]bool {

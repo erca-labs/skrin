@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -168,8 +167,9 @@ func TestServerEventWatcherPushesFolderChangesImmediately(t *testing.T) {
 	go func() {
 		defer close(loopDone)
 		// Huge fallback intervals so only SSE pushes can trigger checks.
-		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() error {
-			return a.check(ctx)
+		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() bool {
+			err, ok := a.runCheck(ctx)
+			return err == nil && ok
 		})
 	}()
 
@@ -306,8 +306,9 @@ func TestServerEventWatcherReconnectCatchesUpWithoutMissingChanges(t *testing.T)
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() error {
-			return a.check(ctx)
+		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() bool {
+			err, ok := a.runCheck(ctx)
+			return err == nil && ok
 		})
 	}()
 
@@ -562,7 +563,7 @@ func TestReconcileLoopFallbackAndConnectedIntervals(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		runReconcileLoop(ctx, reconcileNow, connected.Load, 25*time.Millisecond, 160*time.Millisecond, func() error {
+		runReconcileLoop(ctx, reconcileNow, connected.Load, 25*time.Millisecond, 160*time.Millisecond, func() bool {
 			n := runs.Add(1)
 			// Transition to connected inside the 2nd disconnected fallback check so
 			// no 3rd disconnected tick can race with the push-trigger phase.
@@ -570,12 +571,9 @@ func TestReconcileLoopFallbackAndConnectedIntervals(t *testing.T) {
 				connected.Store(true)
 				close(switchedToConnected)
 			}
-			var err error
-			if failNext.CompareAndSwap(true, false) {
-				err = errors.New("temporary status error")
-			}
+			ok := !failNext.CompareAndSwap(true, false)
 			reconciled <- n
-			return err
+			return ok
 		})
 	}()
 
@@ -627,6 +625,110 @@ func TestReconcileLoopFallbackAndConnectedIntervals(t *testing.T) {
 
 	cancel()
 	<-done
+}
+
+func TestRunCheckSignalsRetryOnSyncthingApplicationFailures(t *testing.T) {
+	cases := []struct {
+		name     string
+		failPath string
+		method   string
+	}{
+		{name: "EnsureFolder", failPath: "/rest/config/folders/skrin-1", method: http.MethodPut},
+		{name: "RemoveFolder", failPath: "/rest/config/folders/skrin-old", method: http.MethodDelete},
+		{name: "EnsureDevice", failPath: "/rest/config/devices/SRV-1", method: http.MethodPut},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("HOME", t.TempDir())
+
+			var failOnce atomic.Bool
+			failOnce.Store(true)
+			var applied atomic.Bool
+
+			stSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == tc.method && r.URL.Path == tc.failPath {
+					if failOnce.CompareAndSwap(true, false) {
+						w.WriteHeader(http.StatusInternalServerError)
+						return
+					}
+					applied.Store(true)
+					w.WriteHeader(http.StatusOK)
+					return
+				}
+				switch {
+				case r.Method == http.MethodGet && r.URL.Path == "/rest/system/ping":
+					_, _ = w.Write([]byte(`{"ping":"pong"}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/rest/system/status":
+					_, _ = w.Write([]byte(`{"myID":"MAC-1"}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/rest/config/options":
+					_, _ = w.Write([]byte(`{"localAnnounceEnabled":true,"globalAnnounceEnabled":false,"relaysEnabled":false,"natEnabled":false,"urAccepted":-1}`))
+				case r.Method == http.MethodGet && r.URL.Path == "/rest/config/folders":
+					if tc.name == "RemoveFolder" && !applied.Load() {
+						_, _ = w.Write([]byte(`[{"id":"skrin-old"}]`))
+					} else {
+						_, _ = w.Write([]byte(`[]`))
+					}
+				case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/rest/config/"):
+					w.WriteHeader(http.StatusNotFound)
+				case r.Method == http.MethodPut || r.Method == http.MethodDelete:
+					w.WriteHeader(http.StatusOK)
+				case r.URL.Path == "/rest/db/status":
+					_, _ = w.Write([]byte(`{"state":"idle"}`))
+				default:
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer stSrv.Close()
+
+			skrinSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/agent/status":
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"server_device_id": "SRV-1",
+						"folders": []folderMapping{
+							{ID: 1, Name: "Docs", Kind: "personal", Role: "editor", FolderID: "skrin-1"},
+						},
+					})
+				default:
+					w.WriteHeader(http.StatusNoContent)
+				}
+			}))
+			defer skrinSrv.Close()
+
+			mapped := filepath.Join(t.TempDir(), "Docs")
+			a := newAgent(agentConfig{
+				Server:         skrinSrv.URL,
+				DeviceToken:    "tok",
+				ServerDeviceID: "SRV-1",
+				Folders: []folderMapping{
+					{ID: 1, Name: "Docs", Kind: "personal", Role: "editor", FolderID: "skrin-1", Path: mapped},
+				},
+			}, newLocalSyncthing(t.TempDir(), stSrv.URL, "key"))
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			reconcileNow := make(chan struct{}, 1)
+			reconcileNow <- struct{}{}
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				// Stream is healthy/connected, connectedEvery is huge, disconnectedEvery is 25ms.
+				// A Syncthing apply failure must trigger the 25ms retry and succeed on attempt 2.
+				runReconcileLoop(ctx, reconcileNow, func() bool { return true }, 25*time.Millisecond, time.Hour, func() bool {
+					err, ok := a.runCheck(ctx)
+					return err == nil && ok
+				})
+			}()
+
+			waitFor(t, 500*time.Millisecond, "shorter-interval retry applied "+tc.name, applied.Load)
+			cancel()
+			<-done
+		})
+	}
 }
 
 // Verify that a pushed SSE event triggering a slow check while the user creates
@@ -749,8 +851,9 @@ func TestPushedEventPreservesConcurrentLocalFolderActions(t *testing.T) {
 	loopDone := make(chan struct{})
 	go func() {
 		defer close(loopDone)
-		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() error {
-			return a.check(ctx)
+		runReconcileLoop(ctx, reconcileNow, watcher.Connected, time.Hour, time.Hour, func() bool {
+			err, ok := a.runCheck(ctx)
+			return err == nil && ok
 		})
 	}()
 

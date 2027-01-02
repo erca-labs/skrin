@@ -203,7 +203,7 @@ func runReconcileLoop(
 	streamConnected func() bool,
 	disconnectedEvery time.Duration,
 	connectedEvery time.Duration,
-	reconcile func() error,
+	reconcile func() bool,
 ) {
 	nextDelay := func(lastCheck time.Time, lastOK bool) time.Duration {
 		if !lastOK || streamConnected == nil || !streamConnected() {
@@ -222,9 +222,9 @@ func runReconcileLoop(
 	defer timer.Stop()
 
 	runCheck := func() {
-		err := reconcile()
+		ok := reconcile()
 		lastCheck = time.Now()
-		lastOK = err == nil
+		lastOK = ok
 		timer.Reset(nextDelay(lastCheck, lastOK))
 	}
 
