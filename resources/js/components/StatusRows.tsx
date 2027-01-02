@@ -49,26 +49,24 @@ export function DiskRow({
     const known = free !== null && total !== null && total > 0;
 
     return (
-        <div className="grid gap-2 py-2.5 md:py-2">
-            <div className="flex items-baseline justify-between gap-4">
-                <dt className="min-w-0 truncate font-medium max-md:text-field">{label}</dt>
-                <dd className="shrink-0 text-right text-sm text-muted-foreground tabular-nums">
-                    {!known ? (
-                        "Couldn't read the disk just now"
-                    ) : low ? (
-                        <StatusDot state="error" label={`Only ${formatBytes(free)} free of ${formatBytes(total)}`} />
-                    ) : (
-                        `${formatBytes(free)} free of ${formatBytes(total)}`
-                    )}
-                </dd>
-            </div>
+        <div className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-4 gap-y-2 py-2.5 md:py-2">
+            <dt className="truncate font-medium max-md:text-field">{label}</dt>
+            <dd className="text-right text-sm text-muted-foreground tabular-nums">
+                {!known ? (
+                    "Couldn't read the disk just now"
+                ) : low ? (
+                    <StatusDot state="error" label={`Only ${formatBytes(free)} free of ${formatBytes(total)}`} />
+                ) : (
+                    `${formatBytes(free)} free of ${formatBytes(total)}`
+                )}
+            </dd>
             {known && (
-                <div aria-hidden="true" className="h-1.5 overflow-hidden rounded-full bg-muted">
+                <dd aria-hidden="true" className="col-span-full h-1.5 overflow-hidden rounded-full bg-muted">
                     <div
                         className={cn('h-full rounded-full', low ? 'bg-down' : 'bg-muted-foreground')}
                         style={{ width: `${Math.min(100, Math.max(0, (1 - free / total) * 100))}%` }}
                     />
-                </div>
+                </dd>
             )}
         </div>
     );

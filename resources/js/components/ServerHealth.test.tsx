@@ -4,7 +4,8 @@ import { expect, test } from 'vitest';
 import { ServerHealth, type ServerStatus } from './ServerHealth';
 
 const allWell: ServerStatus = {
-    checked_at: '2026-12-27T12:00:00Z',
+    // Without a time zone, so that the date is the same wherever the test runs.
+    checked_at: '2026-12-27T12:00:00',
     problems: [],
     sync: { configured: true, running: true, since: '2026-12-27T08:00:00Z', folders_failing: 0, last_problem: null },
     disks: [{ label: 'Files and database', free: 500 * 2 ** 30, total: 1000 * 2 ** 30, low: false }],
@@ -48,8 +49,8 @@ test('leaves out what has nothing to tell', () => {
                     ...allWell.sync,
                     last_problem: {
                         title: 'Sync stopped answering',
-                        at: '2026-12-20T08:00:00Z',
-                        solved_at: '2026-12-21T08:00:00Z',
+                        at: '2026-12-20T08:00:00',
+                        solved_at: '2026-12-21T08:00:00',
                     },
                 },
             }}
